@@ -2,10 +2,10 @@
   "schema": 1,
   "artifacts": {
     "cli-chat-system-prompt.md": "0ace5e39d569fac84ca22e244bfb5dae8242b14e059395894f16f712b1ecc170",
-    "plugin-factory-context.md": "990de95920921e1b09228a9e0caf289b1d0ae067e3de3fd4391b5d0a9132148f"
+    "plugin-factory-context.md": "d149ec760bc9e8677df732ac8b0cebee51e081b88f0d52f79aeab0061c0cf234"
   },
   "sources": {
-    "SKILL.md": "9ef85656be1a2f268a4ba52bc0a06413124732ba51f604d70a726419a6e873bc",
+    "SKILL.md": "5e5b7c998baf3e7f6f3849dd729483ef4c42a7912a99eb8e7cc6ef214ae15745",
     "reference/extension-api.md": "7851a9550138ab119ec1c148e3efd0b7ec4b6fbb998515eb1e54a26b799736cf",
     "reference/patterns.md": "246f8d220122e0bd5c71606a7e740edc2c368f997b743a97dfa2c547dae7f23c",
     "reference/plugin-api/index.d.ts": "7299f52226d577aa8ad6160357a8dee2e02f90bb19a18f93ec31d605f5756b27",

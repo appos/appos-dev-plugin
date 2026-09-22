@@ -215,14 +215,18 @@ void token; // keep for ctx.actions.unregister(token) on dispose
 
 ## WebView panel pattern (rich UI)
 
-Register the panel in `activate()`, passing the bundle-relative path to
-the HTML. The SDK 3.0.0 types say registration and handler methods return
-token strings, but the shipped AppOS 1.0.0 host returns `undefined` from
-them at runtime — do NOT build teardown on the runtime value (it would
-call `ctx.ui.unregister(undefined)`, which cannot unregister the panel
-and may throw). The host removes the panel and its handlers automatically
-on plugin unload; a `disposed` flag is the mid-life teardown mechanism
-(`reference/patterns.md` §6):
+Register in `activate()` with a bundle-relative HTML path. The current host
+returns distinct opaque string tokens from `registerWebPanel`,
+`onWebPanelMessage`, and `onWebPanelRequest`. Dispose each with
+`ui.unregister(token)`; short panel IDs are for messaging/pane addressing.
+Each token belongs to one bridge, kind and generation. Handler disposal
+leaves the panel and other handler kind intact; an old token cannot remove
+its replacement. See `reference/patterns.md` §6 for complete cleanup.
+
+Earlier hosts, including earlier 1.0.0 builds, returned `undefined`. Guard
+unregister with `typeof token === 'string'` and retain a `disposed` flag
+for late work/older-host callbacks until plugin unload. The version label
+alone does not establish support. Call the example's disposer on teardown:
 
 ```ts
 const panelToken = ctx.ui.registerWebPanel('download', {
@@ -231,7 +235,9 @@ const panelToken = ctx.ui.registerWebPanel('download', {
     htmlPath: 'webview/download/index.html',
     allowNavigation: false,
 });
-void panelToken; // typed as string, but undefined on the 1.0.0 host — see reference/patterns.md §6
+function disposePanel(): void {
+    if (typeof panelToken === 'string') ctx.ui.unregister(panelToken);
+}
 ```
 
 Receive messages with `ctx.ui.onWebPanelMessage(panelId, handler)`
@@ -495,13 +501,11 @@ layout" in `reference/extension-api.md`.
   forgot).
 - **Action handlers get `exec`, not raw input** — read `exec.input`; assert
   it to a `type` alias, never an `interface` (TS2352).
-- **Registration tokens are types-only on the 1.0.0 host** — SDK 3.0.0
-  types `registerWebPanel` / `onWebPanelMessage` / `onWebPanelRequest` as
-  returning token strings, but the shipped host returns `undefined` from
-  them at runtime. Never pass the runtime value to `ctx.ui.unregister`
-  (it takes slot-based contribution ids only, never handler tokens — no
-  handler-unregister API exists); the host removes panels + handlers on
-  plugin unload, and a `disposed` flag guard is the disposal mechanism
+- **WebPanel tokens are disposable** — retain the independent panel,
+  message-handler and request-handler tokens and call `ui.unregister` for
+  each. Replacement invalidates the previous token; short panel IDs never
+  dispose registrations. For older hosts returning `undefined`, guard with
+  `typeof token === 'string'` and keep the disposed-flag/unload fallback
   (`reference/patterns.md` §6).
 - **`ctx.ui.pipeShellToWebPanel`**, not `ctx.shell.pipeShellToWebPanel`.
 - **120-second shell cap** on `ctx.shell.execute` and
