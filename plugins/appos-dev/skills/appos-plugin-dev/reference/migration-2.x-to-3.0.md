@@ -25,7 +25,7 @@ break classes. Work through them in order.
 1. Rename every namespace type to its `<Name>API` spelling (table below).
 2. Import every SDK type — 3.0.0 ships **no ambient globals**.
 3. Action handlers now receive an **execution context** — read input via `exec.input`.
-4. `registerWebPanel` / `onWebPanelMessage` / `onWebPanelRequest` are **typed** as returning string tokens — capture them for type-compat, but do NOT build teardown on them: the shipped AppOS 1.0.0 host returns `undefined` at runtime (host↔d.ts reconciliation is a known SDK follow-up). Disposal is a `disposed`-flag guard plus host cleanup on plugin unload.
+4. Capture the opaque string tokens from `registerWebPanel` / `onWebPanelMessage` / `onWebPanelRequest` and dispose each with `ui.unregister(token)`. Earlier hosts returned `undefined`: guard with `typeof token === 'string'` and keep a `disposed` flag plus host-unload fallback (§4).
 5. Change `interface` → `type` for anything you assert `exec.input` (or other `AnyJSONValue`) to.
 6. Bump dependency pins `^2.4.0` → `^3.0.0` — and ignore the stale README inside the 3.0.0 tarball.
 
@@ -151,7 +151,7 @@ await ctx.actions.register(
 (`"user" | "plugin" | "agent" | "recipe" | "sequence" | "system"`) — use it
 when an action must behave differently for agent-driven invocations.
 
-## 4. WebPanel registrations now return string tokens (in the types)
+## 4. WebPanel registrations return disposable string tokens
 
 In 2.x the d.ts typed `registerWebPanel`, `onWebPanelMessage`, and
 `onWebPanelRequest` as `void`, so no 2.x code captured their results:
@@ -162,46 +162,49 @@ ctx.ui.registerWebPanel('download', { title: 'Downloads', htmlPath: 'webview/dow
 ctx.ui.onWebPanelMessage('download', handleMessage);
 ```
 
-3.0.0 TYPES all three as returning a `string` token — but the shipped
-AppOS 1.0.0 host returns `undefined` from them at runtime (host↔d.ts
-reconciliation is a known SDK follow-up). This is **silently non-breaking
-at runtime** — your old code keeps working — but it means you must not
-build teardown on the returned values:
+SDK 3.0 types all three as returning `string`; the current host implements
+that contract on successful synchronous admission. Keep the tokens opaque:
 
-- `registerWebPanel`: capture the token for type-compat, but do NOT
-  thread `ctx.ui.unregister(panelToken)` into your disposable tracking —
-  on the 1.0.0 host that is `ctx.ui.unregister(undefined)`, which cannot
-  unregister the panel and may throw. The host removes the panel
-  automatically on plugin unload; a `disposed` flag is the mid-life
-  teardown mechanism.
-- `onWebPanelMessage` / `onWebPanelRequest` return **handler tokens** with
-  NO unregister path either way — `ctx.ui.unregister` accepts only
-  slot-based contribution ids (panels, toolbar/status items), not handler
-  tokens. Capture them for identification/debugging; actual disposal is
-  the same `disposed` flag guard inside the handler closure plus host
-  cleanup on plugin deactivation. (One handler per panelId —
-  re-registering replaces the previous one.)
+- `ui.unregister(panelToken)` disposes that bridge's panel generation and
+  retires its rendered view, preserving surviving window owners.
+- Message and request tokens independently remove their own callback kind,
+  without removing the panel or the other handler. Each bridge has one
+  handler per kind and panel ID. Replacement creates a new token; an old
+  token cannot remove its replacement. Repeated, foreign, malformed or
+  unknown tokens are harmless no-ops.
+- Short panel IDs still address messages and pane APIs; they are not tokens.
+  A panel token can cancel pending asynchronous publication. Later admission
+  refusal leaves it inert; invalid-input and permission exceptions remain.
+
+**Compatibility:** earlier host builds, including earlier builds labeled
+1.0.0, returned `undefined`. An SDK upgrade or that host version label alone
+does not establish runtime support. Check `typeof token === 'string'`
+before unregistering. Keep a `disposed` flag for late work and older-host
+callbacks; those hosts remove registrations only on plugin unload.
 
 ```ts
 const disposables: Array<() => void | Promise<void>> = [];
-
 let disposed = false;
 
 const panelToken = ctx.ui.registerWebPanel('download', {
     title: 'Downloads',
     htmlPath: 'webview/download/index.html',
 });
-void panelToken; // typed as string, but undefined on the 1.0.0 host — do not unregister with it
-
 const messageToken = ctx.ui.onWebPanelMessage('download', (envelope) => {
-    if (disposed) return;               // the real disposal mechanism
+    if (disposed) return;
     // envelope: { data, instanceId, windowId, paneId }
 });
-void messageToken;                      // diagnostics only — no unregister API
+const requestToken = ctx.ui.onWebPanelRequest('download', () => {
+    if (disposed) return { error: 'plugin disposed' };
+    return { ready: true };
+});
 
-// The ONE teardown disposable: flip the flag; the host removes the panel
-// and handlers on plugin unload.
-disposables.push(() => { disposed = true; });
+disposables.push(() => {
+    disposed = true;
+    for (const token of [messageToken, requestToken, panelToken]) {
+        if (typeof token === 'string') ctx.ui.unregister(token);
+    }
+});
 ```
 
 ## 5. `interface` → `type` for `exec.input` assertion targets

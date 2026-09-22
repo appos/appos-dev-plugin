@@ -1268,22 +1268,19 @@ WebView panels render HTML/CSS/JS in a WKWebView via the `plugin-panel://`
 scheme. Permission: `ui.webPanel`. Limits: max 2 WebView panels per plugin,
 6 globally.
 
-The 5 APIs on `ctx.ui` (registration/handler tokens are types-only on
-the 1.0.0 host — see the disposal note below the list):
+The 5 APIs on `ctx.ui` (older-host compatibility below):
 
-1. **`registerWebPanel(id, options)`** → typed as a registration id
-   (`string`), `undefined` on the 1.0.0 host. `WebPanelOptions`:
+1. **`registerWebPanel(id, options)`** → opaque panel token (`string`). `WebPanelOptions`:
    `title` (required), `htmlPath` (required, relative to plugin root, no
    `..`), `icon?`, `width?`, `allowNavigation?` (default false). The `id`
    is SHORT — the runtime prefixes `{pluginId}.`.
 2. **`postToWebPanel(panelId, message, options?)`** — JSON message to all
    active instances (`{ instanceId }` targets one; max 1MB).
-3. **`onWebPanelMessage(panelId, handler)`** → typed as a handler token
-   (`string`), `undefined` on the 1.0.0 host. Envelope:
-   `{ data, instanceId, windowId, paneId }`. One handler per panelId —
-   re-registering replaces.
-4. **`onWebPanelRequest(panelId, handler)`** → typed as a handler token
-   (`string`), `undefined` on the 1.0.0 host. Handler returns a
+3. **`onWebPanelMessage(panelId, handler)`** → opaque message-handler token
+   (`string`). Envelope: `{ data, instanceId, windowId, paneId }`. One
+   message handler per panel ID and bridge; re-registering replaces it.
+4. **`onWebPanelRequest(panelId, handler)`** → independent request-handler
+   token (`string`); same replacement rule. Handler returns a
    value or Promise (10s timeout) sent back as the `request()` result.
 5. **`pipeShellToWebPanel(panelId, shellOptions)`** — spawns a process and
    streams `{ stream, data, bytesTotal }` chunks directly to the panel's
@@ -1291,19 +1288,24 @@ the 1.0.0 host — see the disposal note below the list):
    `ctx.ui`, NOT `ctx.shell`.** Requires `ui.webPanel` + `shell.execute`;
    120s hard cap.
 
-**Disposal.** SDK 3.0.0 TYPES `registerWebPanel` / `onWebPanelMessage` /
-`onWebPanelRequest` as returning string tokens, but the shipped AppOS
-1.0.0 host returns `undefined` from all three at runtime (host↔d.ts
-reconciliation is a known SDK follow-up). Capture the tokens for
-type-compat, but do NOT build teardown on the runtime values —
-`ctx.ui.unregister(panelToken)` is `unregister(undefined)` on the 1.0.0
-host, which cannot unregister the panel and may throw. `ctx.ui.unregister`
-accepts only slot-based contribution ids from the other `ctx.ui`
-registration kinds (structured panels, toolbar/status items), never
-WebPanel registration or handler tokens — there is no handler-unregister
-API either way. The host removes the panel and its handlers automatically
-on plugin unload; a `disposed` flag guard is the mid-life teardown
-mechanism. See `migration-2.x-to-3.0.md` §4 and `patterns.md` §6.
+**Disposal.** The current host returns opaque strings on successful synchronous
+admission, matching SDK 3.0. `ui.unregister(token)` accepts panel, message,
+request, and ordinary UI-slot tokens. Each disposes only its bridge's matching
+kind and current generation; a handler token leaves the panel and other
+handler kind intact. Short panel IDs address messaging/pane APIs, never
+disposal. Replacement creates a new token; old, repeated, unknown, malformed,
+foreign tokens and panel IDs are no-ops.
+
+Panel publication is asynchronous: unregister can cancel a pending panel;
+later admission refusal leaves its token inert. Disposing a panel retires
+that owner's rendered view while surviving window owners keep theirs.
+Existing invalid-input/permission errors still throw.
+
+**Older hosts.** Earlier builds, including earlier 1.0.0 builds, returned
+`undefined` for all three methods. Guard every unregister with
+`typeof token === 'string'` and retain a `disposed` callback/late-work guard;
+older hosts remove registrations on plugin unload. Do not infer support from
+the 1.0.0 label alone. See `migration-2.x-to-3.0.md` §4 and `patterns.md` §6.
 
 ### WebView-side bridge (`window.twopanez`)
 
@@ -1767,7 +1769,6 @@ export function registerDownloadPanel(ctx: PluginContext): () => void {
         htmlPath: 'webview/download/index.html',
         allowNavigation: false,
     });
-    void panelToken; // typed as string, but undefined on the 1.0.0 host — see key points
 
     const messageToken = ctx.ui.onWebPanelMessage('download', (envelope) => {
         if (disposed) return;
@@ -1779,27 +1780,28 @@ export function registerDownloadPanel(ctx: PluginContext): () => void {
             console.error(`[download] Handler "${msg.type}" failed (${name})`);
         });
     });
-    void messageToken; // no handler-unregister API — see key points below
 
     return () => {
-        disposed = true; // host removes the panel + handler on plugin unload
+        disposed = true;
+        for (const token of [messageToken, panelToken]) {
+            if (typeof token === 'string') ctx.ui.unregister(token);
+        }
     };
 }
 ```
 
 **Key points**:
-- Per the SDK 3.0.0 types, `registerWebPanel` returns a registration-token
-  string (2.x hid it) — but the shipped AppOS 1.0.0 host returns
-  `undefined` from it at runtime (host↔d.ts reconciliation is a known SDK
-  follow-up). Do NOT build teardown on the runtime value: at deactivation
-  it would call `ctx.ui.unregister(undefined)`, which cannot unregister
-  the panel and may throw. The host removes the panel automatically on
-  plugin unload; the `disposed` flag is the mid-life teardown mechanism.
-- `onWebPanelMessage` / `onWebPanelRequest` tokens are `undefined` on the
-  1.0.0 host too, and the host exposes NO handler-unregister API either
-  way — `ctx.ui.unregister` takes only slot-based contribution ids
-  (panels, toolbar items, status bar items), never handler tokens. One
-  handler per panelId — re-registering replaces the previous handler.
+- The current host returns distinct opaque strings from `registerWebPanel`,
+  `onWebPanelMessage`, and `onWebPanelRequest`. `ui.unregister(token)`
+  disposes only that bridge's matching kind and generation. A handler token
+  removes only its callback, not the panel or the other handler kind.
+- Short panel IDs address messaging/pane APIs; they are not disposal tokens.
+  Re-registering the same panel or handler kind replaces its generation;
+  old, repeated, foreign, malformed tokens and panel IDs are harmless no-ops.
+- Earlier host builds (including earlier 1.0.0 builds) returned `undefined`.
+  Guard each token with `typeof token === 'string'`; keep the `disposed`
+  flag to suppress late work and older-host callbacks until plugin unload.
+  A version label alone does not establish token support.
 - Wrap every handler in `Promise.resolve().then(...).catch(...)` so sync
   throws and async rejections land in the same error path.
 - Never log raw `err.message` — it may contain URLs, credentials, or user
@@ -2491,6 +2493,7 @@ const disposables: Array<() => void | Promise<void>> = [];
 let disposed = false;
 
 async function activate(ctx: PluginContext): Promise<void> {
+    disposed = false;
     // Register with SHORT id — runtime auto-prefixes to {pluginId}.main-panel
     const panelToken = ctx.ui.registerWebPanel('main-panel', {
         title: 'My Tools',
@@ -2498,11 +2501,9 @@ async function activate(ctx: PluginContext): Promise<void> {
         htmlPath: 'webview/main/index.html',
         allowNavigation: false,
     });
-    void panelToken; // typed as string, but undefined on the 1.0.0 host — see pattern 6
-    // Host removes panel + handlers on unload; `disposed` handles mid-life
-    // teardown. Do NOT push ctx.ui.unregister(panelToken) — that is
-    // unregister(undefined) on the 1.0.0 host and may throw (pattern 6).
-    disposables.push(() => { disposed = true; });
+    disposables.push(() => {
+        if (typeof panelToken === 'string') ctx.ui.unregister(panelToken);
+    });
 
     // SECURITY: messages are SEMANTIC intents, never shell-shaped — the
     // plugin hardcodes command + argv per intent. NEVER forward a command
@@ -2521,7 +2522,9 @@ async function activate(ctx: PluginContext): Promise<void> {
         }
         // Unknown message types are dropped — no generic fallthrough.
     });
-    void messageToken; // no handler-unregister API (pattern 6)
+    disposables.push(() => {
+        if (typeof messageToken === 'string') ctx.ui.unregister(messageToken);
+    });
 
     const requestToken = ctx.ui.onWebPanelRequest('main-panel', async (envelope) => {
         if (disposed) return { v: 1, type: 'error', message: 'plugin disposed' };
@@ -2537,7 +2540,9 @@ async function activate(ctx: PluginContext): Promise<void> {
         }
         return { v: 1, type: 'error', message: 'unknown request' };
     });
-    void requestToken; // no handler-unregister API (pattern 6)
+    disposables.push(() => {
+        if (typeof requestToken === 'string') ctx.ui.unregister(requestToken);
+    });
 }
 
 // One function per intent: command + argv are HARDCODED here, never taken
@@ -2571,6 +2576,7 @@ async function showVersion(ctx: PluginContext): Promise<void> {
 }
 
 async function deactivate(): Promise<void> {
+    disposed = true; // also guards callbacks on older hosts (pattern 6)
     while (disposables.length) {
         const d = disposables.pop();
         try { await d?.(); } catch (err) { console.error('[plugin] Dispose error:', err); }

@@ -710,22 +710,19 @@ WebView panels render HTML/CSS/JS in a WKWebView via the `plugin-panel://`
 scheme. Permission: `ui.webPanel`. Limits: max 2 WebView panels per plugin,
 6 globally.
 
-The 5 APIs on `ctx.ui` (registration/handler tokens are types-only on
-the 1.0.0 host — see the disposal note below the list):
+The 5 APIs on `ctx.ui` (older-host compatibility below):
 
-1. **`registerWebPanel(id, options)`** → typed as a registration id
-   (`string`), `undefined` on the 1.0.0 host. `WebPanelOptions`:
+1. **`registerWebPanel(id, options)`** → opaque panel token (`string`). `WebPanelOptions`:
    `title` (required), `htmlPath` (required, relative to plugin root, no
    `..`), `icon?`, `width?`, `allowNavigation?` (default false). The `id`
    is SHORT — the runtime prefixes `{pluginId}.`.
 2. **`postToWebPanel(panelId, message, options?)`** — JSON message to all
    active instances (`{ instanceId }` targets one; max 1MB).
-3. **`onWebPanelMessage(panelId, handler)`** → typed as a handler token
-   (`string`), `undefined` on the 1.0.0 host. Envelope:
-   `{ data, instanceId, windowId, paneId }`. One handler per panelId —
-   re-registering replaces.
-4. **`onWebPanelRequest(panelId, handler)`** → typed as a handler token
-   (`string`), `undefined` on the 1.0.0 host. Handler returns a
+3. **`onWebPanelMessage(panelId, handler)`** → opaque message-handler token
+   (`string`). Envelope: `{ data, instanceId, windowId, paneId }`. One
+   message handler per panel ID and bridge; re-registering replaces it.
+4. **`onWebPanelRequest(panelId, handler)`** → independent request-handler
+   token (`string`); same replacement rule. Handler returns a
    value or Promise (10s timeout) sent back as the `request()` result.
 5. **`pipeShellToWebPanel(panelId, shellOptions)`** — spawns a process and
    streams `{ stream, data, bytesTotal }` chunks directly to the panel's
@@ -733,19 +730,24 @@ the 1.0.0 host — see the disposal note below the list):
    `ctx.ui`, NOT `ctx.shell`.** Requires `ui.webPanel` + `shell.execute`;
    120s hard cap.
 
-**Disposal.** SDK 3.0.0 TYPES `registerWebPanel` / `onWebPanelMessage` /
-`onWebPanelRequest` as returning string tokens, but the shipped AppOS
-1.0.0 host returns `undefined` from all three at runtime (host↔d.ts
-reconciliation is a known SDK follow-up). Capture the tokens for
-type-compat, but do NOT build teardown on the runtime values —
-`ctx.ui.unregister(panelToken)` is `unregister(undefined)` on the 1.0.0
-host, which cannot unregister the panel and may throw. `ctx.ui.unregister`
-accepts only slot-based contribution ids from the other `ctx.ui`
-registration kinds (structured panels, toolbar/status items), never
-WebPanel registration or handler tokens — there is no handler-unregister
-API either way. The host removes the panel and its handlers automatically
-on plugin unload; a `disposed` flag guard is the mid-life teardown
-mechanism. See `migration-2.x-to-3.0.md` §4 and `patterns.md` §6.
+**Disposal.** The current host returns opaque strings on successful synchronous
+admission, matching SDK 3.0. `ui.unregister(token)` accepts panel, message,
+request, and ordinary UI-slot tokens. Each disposes only its bridge's matching
+kind and current generation; a handler token leaves the panel and other
+handler kind intact. Short panel IDs address messaging/pane APIs, never
+disposal. Replacement creates a new token; old, repeated, unknown, malformed,
+foreign tokens and panel IDs are no-ops.
+
+Panel publication is asynchronous: unregister can cancel a pending panel;
+later admission refusal leaves its token inert. Disposing a panel retires
+that owner's rendered view while surviving window owners keep theirs.
+Existing invalid-input/permission errors still throw.
+
+**Older hosts.** Earlier builds, including earlier 1.0.0 builds, returned
+`undefined` for all three methods. Guard every unregister with
+`typeof token === 'string'` and retain a `disposed` callback/late-work guard;
+older hosts remove registrations on plugin unload. Do not infer support from
+the 1.0.0 label alone. See `migration-2.x-to-3.0.md` §4 and `patterns.md` §6.
 
 ### WebView-side bridge (`window.twopanez`)
 
