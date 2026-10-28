@@ -72,10 +72,8 @@ after evaluation. ESM exports disappear inside the IIFE closure.
 
 **File**: `src/actions/register-actions.ts`
 
-The 3.0.0 action contract: the handler receives ONE argument — an
-`ActionExecutionContext` — and reads the validated payload via
-`exec.input`. Declare the input shape as a **`type` alias** (an
-`interface` fails the `exec.input as X` assertion with TS2352).
+Handlers receive one `ActionExecutionContext`; read validated input via
+`exec.input`. Use a **`type` alias**: `interface` assertions fail TS2352.
 
 ```ts
 import type { ActionExecutionContext, PluginContext } from '@appos.space/plugin-types';
@@ -106,6 +104,7 @@ export async function registerActions(ctx: PluginContext): Promise<() => Promise
                 required: ['enqueuedIds'],
             },
             visibility: ['api', 'agent', 'automation'],
+            risk: 'external', // enqueues a network download
             approval: 'auto',
         },
         async (exec: ActionExecutionContext) => {
@@ -143,11 +142,9 @@ export async function registerActions(ctx: PluginContext): Promise<() => Promise
 
 **Files**: `plugin.json` + `src/main.ts`
 
-Declare actions in the manifest AND bind the executable at runtime. The
-manifest entry is replayed into discovery (palette-visible, badged
-"manifest only") but stays non-executable — `ACTION_NOT_FOUND` on
-invoke — until the runtime registration binds the handler. Ship BOTH,
-exactly as `appos-plugin-ytdlp` does.
+Declare actions in the manifest AND bind handlers at runtime. Manifest
+entries appear in discovery (badged "manifest only"); invocation returns
+`ACTION_NOT_FOUND` until runtime registration. Ship BOTH.
 
 ```json
 {
@@ -159,6 +156,7 @@ exactly as `appos-plugin-ytdlp` does.
                 "displayName": "Clear Completed Downloads",
                 "inputSchema": { "type": "object" },
                 "visibility": ["palette", "automation"],
+                "risk": "write",
                 "approval": "auto"
             }
         }
@@ -174,7 +172,8 @@ ctx.commands.register('clear-completed', async () => {
 });
 const actionToken = await ctx.actions.registerFromCommand('clear-completed', {
     title: 'Clear Completed Downloads',
-    visibility: ['user', 'automation'],
+    visibility: ['palette', 'automation'],
+    risk: 'write',
 });
 void actionToken; // thread into disposables
 ```

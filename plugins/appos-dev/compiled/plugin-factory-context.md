@@ -190,10 +190,12 @@ views, sidecars, input, webhook, LLM, recipes/sequences, ...) is mapped in
 
 ## Public actions (fn-89) — the platform's front door
 
-Actions are how a plugin exposes typed, schema-validated capabilities.
-Every invocation runs validate → permission → approve → execute → receipt.
-The handler receives ONE argument — the execution context — and reads its
-payload via `exec.input`:
+Actions run validate → permission → approve → execute → receipt.
+Current host: `risk` is required (`read|write|external|destructive`), even
+for `registerFromCommand`; `visibility` accepts only
+`palette|api|agent|automation`. The published 3.0.2 `ActionDefinition`
+mirror permits `string[]` and omits mandatory risk; follow this host
+contract. Handlers receive one context and read `exec.input`:
 
 ```ts
 import type { ActionExecutionContext } from '@appos.space/plugin-types';
@@ -205,7 +207,8 @@ const token = await ctx.actions.register(
         id: 'greet',
         title: 'Greet Someone',
         inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
-        visibility: ['user', 'api', 'agent'],
+        visibility: ['palette', 'api', 'agent'],
+        risk: 'read',
         approval: 'auto',
     },
     async (exec: ActionExecutionContext) => {
@@ -662,10 +665,8 @@ use), then the rest. Full signatures:
 
 #### `ctx.actions` — Public Action Fabric (fn-89)
 
-Typed, schema-validated, policy-bearing public actions. Pipeline per
-invocation: validate → permission → approve → execute → receipt. This is
-the primary way a plugin exposes capabilities to the palette, to other
-plugins, and to AI agents.
+Typed public actions expose capabilities to the palette, plugins and AI
+agents through validate → permission → approve → execute → receipt.
 
 The published `register` signature, verbatim:
 
@@ -690,7 +691,8 @@ const handleToken = await ctx.actions.register(
             required: ['path'],
             additionalProperties: false,
         },
-        visibility: ['user', 'api', 'agent'],
+        visibility: ['palette', 'api', 'agent'],
+        risk: 'write', // conservative: metadata stub below; real conversion writes files
         approval: 'auto',
     },
     async (exec: ActionExecutionContext) => {
@@ -959,6 +961,7 @@ conventionally under `contribution`:
                 "displayName": "Download Media URL",
                 "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] },
                 "visibility": ["palette", "api", "agent"],
+                "risk": "external",
                 "approval": "auto"
             }
         }
@@ -1554,10 +1557,8 @@ after evaluation. ESM exports disappear inside the IIFE closure.
 
 **File**: `src/actions/register-actions.ts`
 
-The 3.0.0 action contract: the handler receives ONE argument — an
-`ActionExecutionContext` — and reads the validated payload via
-`exec.input`. Declare the input shape as a **`type` alias** (an
-`interface` fails the `exec.input as X` assertion with TS2352).
+Handlers receive one `ActionExecutionContext`; read validated input via
+`exec.input`. Use a **`type` alias**: `interface` assertions fail TS2352.
 
 ```ts
 import type { ActionExecutionContext, PluginContext } from '@appos.space/plugin-types';
@@ -1588,6 +1589,7 @@ export async function registerActions(ctx: PluginContext): Promise<() => Promise
                 required: ['enqueuedIds'],
             },
             visibility: ['api', 'agent', 'automation'],
+            risk: 'external', // enqueues a network download
             approval: 'auto',
         },
         async (exec: ActionExecutionContext) => {
@@ -1625,11 +1627,9 @@ export async function registerActions(ctx: PluginContext): Promise<() => Promise
 
 **Files**: `plugin.json` + `src/main.ts`
 
-Declare actions in the manifest AND bind the executable at runtime. The
-manifest entry is replayed into discovery (palette-visible, badged
-"manifest only") but stays non-executable — `ACTION_NOT_FOUND` on
-invoke — until the runtime registration binds the handler. Ship BOTH,
-exactly as `appos-plugin-ytdlp` does.
+Declare actions in the manifest AND bind handlers at runtime. Manifest
+entries appear in discovery (badged "manifest only"); invocation returns
+`ACTION_NOT_FOUND` until runtime registration. Ship BOTH.
 
 ```json
 {
@@ -1641,6 +1641,7 @@ exactly as `appos-plugin-ytdlp` does.
                 "displayName": "Clear Completed Downloads",
                 "inputSchema": { "type": "object" },
                 "visibility": ["palette", "automation"],
+                "risk": "write",
                 "approval": "auto"
             }
         }
@@ -1656,7 +1657,8 @@ ctx.commands.register('clear-completed', async () => {
 });
 const actionToken = await ctx.actions.registerFromCommand('clear-completed', {
     title: 'Clear Completed Downloads',
-    visibility: ['user', 'automation'],
+    visibility: ['palette', 'automation'],
+    risk: 'write',
 });
 void actionToken; // thread into disposables
 ```

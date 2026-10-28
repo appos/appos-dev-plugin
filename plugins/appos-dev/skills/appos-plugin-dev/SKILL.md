@@ -173,10 +173,12 @@ views, sidecars, input, webhook, LLM, recipes/sequences, ...) is mapped in
 
 ## Public actions (fn-89) — the platform's front door
 
-Actions are how a plugin exposes typed, schema-validated capabilities.
-Every invocation runs validate → permission → approve → execute → receipt.
-The handler receives ONE argument — the execution context — and reads its
-payload via `exec.input`:
+Actions run validate → permission → approve → execute → receipt.
+Current host: `risk` is required (`read|write|external|destructive`), even
+for `registerFromCommand`; `visibility` accepts only
+`palette|api|agent|automation`. The published 3.0.2 `ActionDefinition`
+mirror permits `string[]` and omits mandatory risk; follow this host
+contract. Handlers receive one context and read `exec.input`:
 
 ```ts
 import type { ActionExecutionContext } from '@appos.space/plugin-types';
@@ -188,7 +190,8 @@ const token = await ctx.actions.register(
         id: 'greet',
         title: 'Greet Someone',
         inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
-        visibility: ['user', 'api', 'agent'],
+        visibility: ['palette', 'api', 'agent'],
+        risk: 'read',
         approval: 'auto',
     },
     async (exec: ActionExecutionContext) => {

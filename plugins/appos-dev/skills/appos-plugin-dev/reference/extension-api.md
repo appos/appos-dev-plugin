@@ -100,10 +100,8 @@ use), then the rest. Full signatures:
 
 #### `ctx.actions` — Public Action Fabric (fn-89)
 
-Typed, schema-validated, policy-bearing public actions. Pipeline per
-invocation: validate → permission → approve → execute → receipt. This is
-the primary way a plugin exposes capabilities to the palette, to other
-plugins, and to AI agents.
+Typed public actions expose capabilities to the palette, plugins and AI
+agents through validate → permission → approve → execute → receipt.
 
 The published `register` signature, verbatim:
 
@@ -128,7 +126,8 @@ const handleToken = await ctx.actions.register(
             required: ['path'],
             additionalProperties: false,
         },
-        visibility: ['user', 'api', 'agent'],
+        visibility: ['palette', 'api', 'agent'],
+        risk: 'write', // conservative: metadata stub below; real conversion writes files
         approval: 'auto',
     },
     async (exec: ActionExecutionContext) => {
@@ -397,6 +396,7 @@ conventionally under `contribution`:
                 "displayName": "Download Media URL",
                 "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] },
                 "visibility": ["palette", "api", "agent"],
+                "risk": "external",
                 "approval": "auto"
             }
         }
