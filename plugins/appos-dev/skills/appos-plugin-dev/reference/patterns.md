@@ -1,15 +1,8 @@
 # Patterns — canonical AppOS plugin shapes
 
-Working patterns extracted from the flagship `appos-plugin-ytdlp`
-(https://github.com/appos/appos-plugin-ytdlp — public; prefer a local
-clone, or raw files from
-`https://raw.githubusercontent.com/appos/appos-plugin-ytdlp/main/<path>`),
-updated to the SDK 3.0.0 surface. Where ytdlp's shipped source still
-predates 3.0.0 (it pins the 2.4 line — its own migration is tracked), the
-snippet here shows the 3.0.0-correct form; the *structure* still mirrors
-the shipped plugin. Snippets stub external helpers with `declare` lines so
-each block stands alone — replace the stubs with your real modules.
-Fallback docs: https://docs.appos.space.
+From [appos-plugin-ytdlp](https://github.com/appos/appos-plugin-ytdlp): prefer
+local source, else raw `main/<path>` or https://docs.appos.space. Shipped SDK
+2.4 shapes adapted to 3.0.0. Standalone snippets: replace `declare` stubs.
 
 ## 1. Entry point + disposables
 
@@ -858,26 +851,12 @@ beats `npx esbuild ...`: cleaner watch mode, works across platforms.
 }
 ```
 
-**`verbatimModuleSyntax: true` is mandatory** — without it TypeScript
-emits runtime `require`/`import` calls for the type-only
-`@appos.space/plugin-types` and the plugin silently fails to activate.
-
-**`lib` has no `DOM`** — JSC has no `document`/`window`, no browser
-`fetch` (use `ctx.network.fetch`), no guaranteed timers, and `URL` only on
-hosts that inject it (AppOS 1.1.0+).
-**`types` is pinned `[]`** so a later `@types/node` install cannot inject
-`process`/Node timer globals that typecheck yet throw in JSC. Ship a
-`src/jsc-globals.ts` `declare global` module (matched by
-`"include": ["src/**/*.ts"]`) declaring the runtime's real globals:
+Mandatory `verbatimModuleSyntax: true`: type-only SDK imports. No `DOM`/browser
+fetch (use `ctx.network.fetch`); `types: []` excludes Node. Use a checked `.ts`
+module: `skipLibCheck` hides `.d.ts` errors as `any`:
 
 ```ts
-// src/jsc-globals.ts — JSC plugin-runtime ambient globals. A `declare
-// global` .ts MODULE, not a .d.ts: skipLibCheck skips every .d.ts (even
-// project-owned), so corruption silently degrades to error-`any`; a
-// .ts module is always checked. JSC ships a native console; the host
-// injects NO timers — `| undefined` typing makes an unguarded
-// setTimeout(...) a TS2722 error while a
-// `typeof setTimeout === 'function'`-narrowed call compiles.
+// src/jsc-globals.ts — declare globals once.
 export {};
 
 declare global {
@@ -893,14 +872,6 @@ declare global {
     var clearTimeout: ((id: number | undefined) => void) | undefined;
     var setInterval: ((handler: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => number) | undefined;
     var clearInterval: ((id: number | undefined) => void) | undefined;
-    // URL — hosts 1.1.0+ inject a Foundation-bridged URL (immutable v1 subset;
-    // searchParams THROWS — parse url.search manually). Typed `| undefined`
-    // (older hosts / kill switch / menu-bar contexts lack it): unguarded
-    // `new URL(...)` is a TS18048 error; a `typeof URL === 'function'` guard
-    // compiles (usage: §24). Same surface as the SDK 3.0.1+ opt-in
-    // `@appos.space/plugin-types/globals` subpath — on a >=3.0.1 pin you may
-    // set tsconfig `types` to that subpath and DELETE this URL block
-    // (keeping both double-declares URL).
     interface URL {
         readonly href: string;
         readonly protocol: string;
@@ -925,12 +896,9 @@ declare global {
 }
 ```
 
-Browser globals in `src/` now fail typecheck (`document` → TS2584,
-`window`/`fetch` → TS2304), unguarded `setTimeout(...)` / `new URL(...)`
-fail (TS2722 / TS18048), and `typeof`-guarded calls compile (guarded URL
-usage: §24). DOM belongs only in the WebView-side `tsconfig.webview.json`
-(`webview-panels` skill; `skipLibCheck: false` keeps the
-project-owned `webview/twopanez.d.ts` checked).
+`typeof`-guard optional timers/URL. URL 1.1.0+, searchParams throws; SDK >=3.0.1
+/globals OR local URL, never both (§24). DOM: WebView `tsconfig.webview.json`;
+`skipLibCheck: false` checks `webview/twopanez.d.ts`.
 
 ## 19. Deploy (rsync with --delete-excluded)
 
@@ -969,15 +937,9 @@ yesterday stays on the destination forever.
 }
 ```
 
-**ALWAYS** default `minHostVersion` to `"1.0.0"`. The host compares this
-against its `CFBundleShortVersionString` (currently `1.0.0`), NOT the SDK
-package version. Setting `minHostVersion` to the SDK's version number
-because you saw it in `@appos.space/plugin-types/package.json` will cause
-the host's dependency resolver to silently reject the plugin before it
-reaches the Settings → Plugins sheet. No error dialog, no log entry you'll
-think to check.
-
-To verify the actual host version:
+Default `minHostVersion`: `"1.0.0"`, compared to host
+`CFBundleShortVersionString`, not SDK version. A higher SDK pin silently hides
+the plugin from Settings → Plugins. Verify host:
 
 ```bash
 defaults read /Applications/AppOS.app/Contents/Info.plist CFBundleShortVersionString

@@ -277,17 +277,59 @@ await ctx.store.setKV('myplugin:library', 'lastSync', new Date().toISOString());
 QUIRK: the import method is `importData(namespace, data)` — `import` is a
 reserved word. `export(namespace)` returns base64 JSONL.
 
+#### `ctx.vault` — Builder API keys
+
+Build key-free; end normally. Host validation may offer Deploy despite retained
+failed-tool warnings; pending/in-progress/unknown block. Never promise visible
+actions or install/task success. Deploy/associate successfully first; Open App
+if offered afterward. `deploy_required`: no held tool/install/continuation; setup next turn.
+
+Approve `vault.store`, `vault.read`, `vault.list`, `network.outbound` +
+`networkDomains` (or approved `network.unrestricted`). Discover MCP
+`appos_setup_credential(service,keyName,origin)` (rotating owner/generation prefix,
+not ctx API). Metadata only: pathless exact HTTPS origin, optional port, no
+trailing slash/query/fragment/userinfo. Host admits/displays it; URL opens native
+masked entry. User enters key there only: no chat/forms/JS/UI/source/`.env`/
+shell/clipboard/logs. Status + opaque `keyRef` only for saved/existing. Missing/
+denied capability fails visibly; no raw fallback. Refs are non-secret metadata.
+
+Runtime: consume returned ref; narrow the SDK’s unknown handle:
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+async function fetchData(ctx: PluginContext, keyRef: string) {
+    try {
+        return await ctx.vault.use(keyRef, 'Fetch data', async handle => {
+            if (typeof handle !== 'string') throw new Error('Invalid handle');
+            const id = await ctx.vault.buildRequest(handle, {
+                url: 'https://api.example.invalid/data',
+                scheme: 'apiKey', queryParameterName: 'key',
+            });
+            return ctx.network.executeRequest(id);
+        });
+    } catch {
+        throw new Error('Request failed; check setup and permissions.');
+    }
+}
+```
+
+Header: `scheme: 'bearer'` (Authorization) or `scheme: 'apiKey', headerName:
+'X-API-Key'`; omit `queryParameterName`. Fields are exclusive; no preinserted
+key query item, key-in-URL or raw-key `network.fetch`. Scoped/single-use
+handles/requests keep material host-held. New refs bind signed immutable exact
+HTTPS scheme/host/effective port and reject redirects; network grants cannot
+widen it; no JS policy setter. Missing refs, denied scopes, cancellation/network
+failure: sanitized visible errors; no raw errors/URLs logged or automatic
+re-prompt/save retry. Clearing owned state is no universal memory/crash guarantee
+(stricter work is post-beta).
+
+Legacy `vault.store(kind,label,material)`: raw JS input, opaque `CredentialRef`,
+no read-back; `storage.getSecure`: raw strings. Neither is Builder entry.
+Other scopes: `vault.share`, `vault.audit`, `vault.*.register`. Unknown refs:
+anti-enumerated.
+
 #### The rest of the platform wave (one paragraph each)
 
-- **`ctx.vault`** (`VaultAPI`, fn-72) — credential vault. Raw material
-  transits your JS isolate exactly once, at `store(kind, label, material)`
-  (you supply the secret); after storage it is never re-exposed to JS —
-  there is no read-back API. `store()` returns an opaque `CredentialRef`;
-  `use(refId, purpose, body)` runs a scoped callback over an opaque
-  handle; `buildRequest`/`injectHeader` produce server-held request ids
-  for `network`, so raw tokens never return to JS. Anti-enumeration on
-  unknown refs. Scopes: `vault.store`, `vault.read`, `vault.list`,
-  `vault.share`, `vault.audit`, contributor `vault.*.register`.
 - **`ctx.resources`** (`ResourcesAPI`, fn-92) — URI-addressable shared read
   plane (`scheduler://job/{id}`, `workspace://active`, ...). `register` a
   provider (or `beginBatch` for atomic multi-provider registration),

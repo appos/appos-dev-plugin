@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "artifacts": {
-    "cli-chat-system-prompt.md": "0ace5e39d569fac84ca22e244bfb5dae8242b14e059395894f16f712b1ecc170",
-    "plugin-factory-context.md": "2f2fc53ab9e72e065de7b9d5369b8bc1ee9f06f01cf6fa992ea2791ae82d71ac"
+    "cli-chat-system-prompt.md": "28d6c4365d7520145eea18ac6d742616593894d31081f0b6843ea54a7397dd57",
+    "plugin-factory-context.md": "e31a8d1aeeeb738b6a5f1106649a46297acbe776bd934afc6219b47869789eae"
   },
   "sources": {
-    "SKILL.md": "95e70d8e0ffec421b869de858d381243b67474639b23cd9f750631d41af3f8e1",
-    "reference/extension-api.md": "4b332bd8067b089f2eb5306f339ee8cff1cfbf8bcfe11bf1fbd1f524ef74c89f",
-    "reference/patterns.md": "4ee14d175bc303768aea59ccd62b442a0a6a2996497bc04ce72d5def3bcbbfc7",
+    "SKILL.md": "125deb03f7fcffb9f39692cfd367197631749e05eebfc250ba898855643269e0",
+    "reference/extension-api.md": "7c1c6e7f08c28f0ea75e303daa0769a94a5345a2ba3f347795e595c1e71faf40",
+    "reference/patterns.md": "ffd6b7756f2863aeb5e003859e263d50def976f4ca45e6301ff1b21971a17297",
     "reference/plugin-api/index.d.ts": "7299f52226d577aa8ad6160357a8dee2e02f90bb19a18f93ec31d605f5756b27",
     "reference/plugin-api/core.d.ts": "3e951ef56e6148879fbe92d592399711f4bad5556f1549233ec3d32d0d9c49f9",
     "reference/plugin-api/views.d.ts": "323f8570fe1c0e6140b5ee1f46cf79f368dc4d920e4b14544e5bf5753ae05f1e",
