@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "artifacts": {
-    "cli-chat-system-prompt.md": "28d6c4365d7520145eea18ac6d742616593894d31081f0b6843ea54a7397dd57",
-    "plugin-factory-context.md": "e31a8d1aeeeb738b6a5f1106649a46297acbe776bd934afc6219b47869789eae"
+    "cli-chat-system-prompt.md": "912e36e2f02f15828df0356a352802c0b5b24adc74ab90b291473f65ac57ce67",
+    "plugin-factory-context.md": "fdb883933d804c95245ed677a6cce11a47b28fc369ff679cd6a884d0e373c77e"
   },
   "sources": {
-    "SKILL.md": "125deb03f7fcffb9f39692cfd367197631749e05eebfc250ba898855643269e0",
-    "reference/extension-api.md": "7c1c6e7f08c28f0ea75e303daa0769a94a5345a2ba3f347795e595c1e71faf40",
-    "reference/patterns.md": "ffd6b7756f2863aeb5e003859e263d50def976f4ca45e6301ff1b21971a17297",
+    "SKILL.md": "bbdbe44a5312f951fe1a98aeda1bcb33f477e289b1c52eaa65d2d6d48aded63a",
+    "reference/extension-api.md": "35d395132050fe942285b48183eb33b7b32a0e512e784bb0e591e006fd2a0c49",
+    "reference/patterns.md": "375a5b984a7b3b6af06bb0fb100b6c85897a3bf6626bd2c754359d3f5a09509b",
     "reference/plugin-api/index.d.ts": "7299f52226d577aa8ad6160357a8dee2e02f90bb19a18f93ec31d605f5756b27",
-    "reference/plugin-api/core.d.ts": "3e951ef56e6148879fbe92d592399711f4bad5556f1549233ec3d32d0d9c49f9",
+    "reference/plugin-api/core.d.ts": "0fcf913b05e7276555fb1d0e656aabdb8857a12667ccb2b7951b3bff0682ae9b",
     "reference/plugin-api/views.d.ts": "323f8570fe1c0e6140b5ee1f46cf79f368dc4d920e4b14544e5bf5753ae05f1e",
-    "reference/plugin-api/namespaces.d.ts": "467e6374fced48f027c22e9d01fe6daa68839b2f9881726725b901c66ccc8b1f",
-    "reference/plugin-api/namespaces-core-plugins.d.ts": "1b6c76836a6cfc87a3699ab40b8f6fd19d2c88bc8d6f90cd4ca6604d236cb7f6",
+    "reference/plugin-api/namespaces.d.ts": "35f7005567e13eef3bac4fea4928b88a80b07aee91f814c1a7b33ae0dd195456",
+    "reference/plugin-api/namespaces-core-plugins.d.ts": "3dab53df5b1802d56bd154ffa72c2b110f5f701affe054c8c2df99837f6245c3",
     "reference/plugin-api/permissions.d.ts": "80b890f0eac15d612cd45b6892e348a16bbcd2eee2d515909583a7d25ed3c775",
     "reference/plugin-api/colors.d.ts": "bb57988f9a884aac5688adfc3e498e92617dfae257829a78aae1ed18ae051a95",
     "reference/plugin-api/fonts.d.ts": "a0fbe8f1c761bc1d5418ac5b15f2ba7c1bd33be14dd3a0bc3f007b84d28335e2",

@@ -368,8 +368,14 @@ export interface SettingDefinition {
     key: string;
     /** Human-readable label shown in the settings UI. */
     label: string;
-    /** Value type: bool, number, enum (pick from options), or string. */
-    type: "bool" | "number" | "enum" | "string";
+    /** Value type supported by the native settings form. */
+    type: "bool" | "number" | "enum" | "string" | "color" | "path" | "shortcut";
+    /** Section header used to group related settings. */
+    section?: string;
+    /** Help text rendered below the setting control. */
+    description?: string;
+    /** Path settings may restrict selection to files or directories. */
+    pathType?: "file" | "directory";
     /** Default value when no user preference is stored. */
     default?: unknown;
     /** Valid options for "enum" type settings. */
@@ -406,6 +412,10 @@ export interface PluginFileDescriptor {
     name: string;
     /** Whether this item is a directory. */
     isDirectory: boolean;
+    /** Whether this item is a symbolic link. */
+    isSymlink: boolean;
+    /** Whether this item is a regular file. */
+    isRegularFile: boolean;
     /** File size in bytes, or null for directories. */
     size: number | null;
     /** Modification date in ISO 8601 format, or null if unavailable. */

@@ -119,7 +119,73 @@ export interface WatchOptions {
     /** When false, only immediate children trigger the callback. Default: true. */
     recursive?: boolean;
 }
+/** Tagged filesystem identity used by typed watch subscriptions. */
+export type FileWatchLocation =
+    | { type: "local"; path: string }
+    | {
+        type: "remote";
+        providerId: string;
+        host?: string;
+        port?: number;
+        user?: string;
+        components: string[];
+        query?: Record<string, string>;
+    };
+export interface FileWatchOptions {
+    /** Defaults false. Unsupported recursion rejects. */
+    recursive?: boolean;
+    /** Defaults 500; finite milliseconds in 0...5000. */
+    debounceMs?: number;
+    eventKinds?: Array<"create" | "delete" | "modify" | "rename">;
+}
+export interface FileWatchCapabilities {
+    mode: "native" | "poll" | "unsupported";
+    recursive: boolean;
+    minimumDebounceMs: number;
+    maximumDebounceMs: number;
+    /** Present for polling; 10000 ms. */
+    pollIntervalMs?: number;
+}
+export type FileWatchErrorCode =
+    | "unsupported"
+    | "providerUnavailable"
+    | "invalidLocation"
+    | "permissionDenied"
+    | "notFound"
+    | "ioError"
+    | "sourceEnded"
+    | "limitReached"
+    | "deadlineExceeded"
+    | "cleanupBlocked"
+    | "sourceStopping"
+    | "invalidSnapshot";
+export type FileWatchEvent =
+    | { type: "created" | "deleted" | "modified"; location: FileWatchLocation }
+    | { type: "renamed"; old: FileWatchLocation; new: FileWatchLocation }
+    | {
+        type: "rescanRequired";
+        reason:
+            | "initialBaseline"
+            | "eventOverflow"
+            | "droppedEvents"
+            | "rootChanged"
+            | "ambiguousRename"
+            | "manual"
+            | "mutation";
+    }
+    | { type: "status"; state: "ready" | "degraded" | "stopped"; code?: FileWatchErrorCode };
+export interface FileWatchBatch {
+    subscriptionId: string;
+    root: FileWatchLocation;
+    revision: number;
+    source: "native" | "poll" | "operation" | "manual";
+    events: FileWatchEvent[];
+}
 export interface FileOpsAPI {
+    /** Requires filesystem.watch and captured pane-root scope. Resolves only on source ready. */
+    watchLocation(location: FileWatchLocation, options: FileWatchOptions, handler: (batch: FileWatchBatch) => void): Promise<string>;
+    /** Applies the same permission/scope checks before provider lookup. */
+    getWatchCapabilities(location: FileWatchLocation): Promise<FileWatchCapabilities>;
     /** Returns file descriptors for the active pane's selected files. */
     getSelectedFiles(): Promise<PluginFileDescriptor[]>;
     /** Returns the URL string of the active pane's current directory. */
@@ -578,131 +644,455 @@ export interface ShellAPI {
     /** Execute a shell command with optional streaming output. */
     execute(options: ShellExecuteOptions): Promise<ShellExecuteResult>;
 }
-/** A captured clipboard history item (fn-91). */
-export interface ClipItem {
-    /** Clip id. */
-    id: string;
-    /** Content kind (e.g., "text", "image", or `custom(pluginId, typeId)` tombstones). */
-    kind?: string;
-    /** Inline content, when present (large payloads live behind blob refs). */
-    content?: unknown;
-    /** Capture timestamp (ISO 8601). */
-    capturedAt?: string;
-    /** User-favorite flag. */
-    isFavorite?: boolean;
-    /** User tags. */
-    tags?: string[];
-    /** Additional fields. */
-    [key: string]: unknown;
-}
-/** A registered paste destination (fn-91). */
-export interface ClipDestination {
-    /** Destination id. */
-    id: string;
-    /** Display name. */
-    name?: string;
-    /** Additional fields. */
-    [key: string]: unknown;
-}
-/** A named Context Bundle of clips for AI-agent injection (fn-91). */
-export interface ClipboardContextBundle {
-    /** Bundle id. */
-    id: string;
-    /** Bundle name. */
-    name?: string;
-    /** Member clip ids (missing members export as tombstones). */
-    clipIds?: string[];
-    /** Additional fields. */
-    [key: string]: unknown;
-}
 /**
- * System pasteboard access plus the fn-91 Core Clipboard engine (history
- * search + Context Bundles + registration sub-bridges).
+ * Clipboard API (`context.clipboard`).
  *
- * v1 QUIRKS: `sources.register` and `destinations.register` are
- * DECLARATIVE-ONLY (metadata registration; no executable callback), and
- * `clipboard.contentType` contributions are manifest-only (no JS bridge).
- * Read-shaped cross-plugin denials degrade gracefully (`[]` / `null`);
- * write/export-shaped denials throw sanitized `unknownRef`.
+ * Provides system clipboard read/write via `NSPasteboard.general`,
+ * plus the fn-91 history / bundles / paste / ingest surface.
+ * All pasteboard access is dispatched to the main thread.
+ *
+ * **macOS 15.4+ note:** Starting with macOS 15.4, programmatic clipboard reads
+ * trigger a system-level privacy alert. There is no workaround -- plugins
+ * requesting `clipboard.read` may cause OS-level permission prompts.
+ *
+ * Requires: `clipboard.read` for read, `clipboard.write` for write.
+ * fn-91 sub-namespaces require additional scopes documented per-method.
  */
 export interface ClipboardAPI {
-    /** Reads the current clipboard string content. [clipboard.read] */
+    /**
+     * Reads the current clipboard string content.
+     *
+     * Requires: `clipboard.read`
+     * @returns Promise resolving to the clipboard string, or `null` if the
+     *          clipboard does not contain string data.
+     */
     read(): Promise<string | null>;
-    /** Clears the clipboard and writes the given string. [clipboard.write] */
+
+    /**
+     * Clears the clipboard and writes the given string.
+     *
+     * Uses `clearContents()` before `setString()` per standard macOS pasteboard
+     * convention.
+     *
+     * Requires: `clipboard.write`
+     * @param text - The string to write to the clipboard.
+     * @returns Promise resolving to `true` on success (false is exceptionally rare).
+     */
     write(text: string): Promise<boolean>;
-    /** Pastes a history clip into a registered destination. [clipboard.history.read] */
-    paste(clipId: string, destinationId: string): Promise<unknown>;
-    /** Lists registered paste destinations. */
+
+    // ============================================================================
+    // fn-91 Wave 3b — Core Clipboard Port
+    // ============================================================================
+
+    /** Read / subscribe / write clip history. */
+    readonly history: ClipboardHistoryAPI;
+
+    /** Context bundle CRUD + export. */
+    readonly bundles: ClipboardBundlesAPI;
+
+    /** Register an executable transform contribution. */
+    readonly transforms: ClipboardTransformsAPI;
+
+    /** Register an executable rule contribution. */
+    readonly rules: ClipboardRulesAPI;
+
+    /** Register an executable retention predicate contribution. */
+    readonly retentionPredicates: ClipboardRetentionPredicatesAPI;
+
+    /** Register a declarative-only destination contribution (v1). */
+    readonly destinations: ClipboardDestinationsAPI;
+
+    /** Register a declarative-only source contribution (v1). */
+    readonly sources: ClipboardSourcesAPI;
+
+    /**
+     * Route a clip to a destination.
+     *
+     * Requires: `clipboard.history.read` (look up clip) + `clipboard.write`
+     * (write somewhere). The destination contributor's own authorization
+     * covers its plugin-private side effects.
+     *
+     * In v1 the destination must be `system.pasteboard`; non-built-in
+     * destinationIds throw `DESTINATION_NOT_EXECUTABLE_IN_V1`.
+     */
+    paste(clipId: string, destinationId: string): Promise<void>;
+
+    /**
+     * List visible paste destinations.
+     *
+     * Requires: `clipboard.history.read` (the catalog leaks plugin install
+     * state).
+     */
     listDestinations(): Promise<ClipDestination[]>;
-    /** Ingests content into history programmatically. [clipboard.history.write] */
-    ingest(kind: string, content: unknown, metadata?: Record<string, unknown>): Promise<ClipItem>;
-    /** Clipboard history engine (fn-91). */
-    history: {
-        /** Queries history. [clipboard.history.read] */
-        query(filter: unknown): Promise<ClipItem[]>;
-        /** Gets a clip, or null. [clipboard.history.read] */
-        get(id: string): Promise<ClipItem | null>;
-        /** Subscribes to capture events. [clipboard.history.subscribe] */
-        subscribe(handler: (clip: ClipItem) => void): Promise<{
-            cancel(): Promise<void>;
-        }>;
-        /** Deletes a clip. [clipboard.history.write] */
-        delete(id: string): Promise<boolean>;
-        /** Sets the favorite flag. [clipboard.history.write] */
-        favorite(id: string, isFavorite: boolean): Promise<void>;
-        /** Replaces the tag set. [clipboard.history.write] */
-        tag(id: string, tags: string[]): Promise<void>;
-    };
-    /** Context Bundles (fn-91). All methods require [clipboard.bundles]. */
-    bundles: {
-        /** Creates a bundle. */
-        create(name: string): Promise<ClipboardContextBundle>;
-        /** Updates a bundle. */
-        update(bundle: ClipboardContextBundle): Promise<ClipboardContextBundle>;
-        /** Adds a clip to a bundle. */
-        addClip(bundleId: string, clipId: string, notes?: string): Promise<void>;
-        /** Removes a clip from a bundle. */
-        removeClip(bundleId: string, clipId: string): Promise<void>;
-        /** Exports a bundle ("markdown" | "json" | "xml" | "plainText"). */
-        export(bundleId: string, format: string): Promise<unknown>;
-        /** Lists own bundles. */
-        list(): Promise<ClipboardContextBundle[]>;
-        /** Gets a bundle. */
-        get(bundleId: string): Promise<ClipboardContextBundle | null>;
-        /** Deletes a bundle. */
-        delete(bundleId: string): Promise<void>;
-    };
-    /** Transform contributors. [clipboard.transform.register] */
-    transforms: {
-        register(definition: unknown, handler: (clip: ClipItem) => unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    /** Capture-rule contributors. [clipboard.rule.register] */
-    rules: {
-        register(definition: unknown, handler: (clip: ClipItem) => unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    /** Retention-predicate contributors. [clipboard.retention.predicate.register] */
-    retentionPredicates: {
-        register(definition: unknown, predicate: (clip: ClipItem) => boolean | Promise<boolean>): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    /** Source contributors — DECLARATIVE-ONLY in v1. [clipboard.source.register] */
-    sources: {
-        register(definition: unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    /** Destination contributors — DECLARATIVE-ONLY in v1. [clipboard.destination.register] */
-    destinations: {
-        register(definition: unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
+
+    /**
+     * Construct + persist a clip without copying anything to the system
+     * pasteboard. Routed through the canonical engine pipeline (rule →
+     * dedup → transform → persist), so rule chains apply.
+     *
+     * Requires: `clipboard.history.write` (NEW scope added in fn-91.1).
+     * Source contribution paths (registered via `sources.register` in
+     * v1.1) implicitly grant this.
+     *
+     * **Per-kind contract**:
+     * - `kind: "text"` — `content: string`. No BlobRef created.
+     * - `kind: "richText"` — `content: { plainText, rtf (base64) }`. RTF
+     *   blob created.
+     * - `kind: "image"` — `content: { dataBase64, mimeType }`. Image blob
+     *   created.
+     * - `kind: "file"` — `content: { dataBase64, filename, uti }`. File
+     *   blob created. **The URL form is rejected in v1**; use base64
+     *   bytes — the JS caller resolves URL → bytes via `context.fileSystem.*`
+     *   on its own authorized side.
+     *
+     * `contentHash` is computed by the bridge over canonical bytes; never
+     * trusted from the caller. All blobs are owned by the clipboard plugin
+     * so they survive contributor uninstall.
+     */
+    ingest(
+      kind: IngestClipKind,
+      content: ClipIngestContent,
+      metadata?: ClipIngestMetadata
+    ): Promise<ClipItem | null>;
 }
+
+// ----------------------------------------------------------------------------
+// Sub-namespaces
+// ----------------------------------------------------------------------------
+
+/**
+ * `context.clipboard.history.*` — clip history.
+ *
+ * Permission: per-method. Read paths (`query`/`get`) require
+ * `clipboard.history.read`; mutation paths (`delete`/`favorite`/`tag`)
+ * require `clipboard.history.write`; `subscribe` requires
+ * `clipboard.history.subscribe` AND a `clipboard:history` `SharedResourceGrant`
+ * for cross-plugin callers (epic §8 Layer 2). Without the grant the
+ * subscription returns a no-op handle (cancellable, but never fires).
+ */
+export interface ClipboardHistoryAPI {
+    /** Query history. Returns matching clips (newest first). */
+    query(filter: ClipFilter): Promise<ClipItem[]>;
+
+    /** Fetch a single clip by id, or `null` if not found / not visible. */
+    get(id: string): Promise<ClipItem | null>;
+
+    /**
+     * Subscribe to the FULL clip stream (Layer 2 surface). Handler
+     * receives the resolved `ClipItem` after persist + transform.
+     *
+     * Plugins wanting only sanitized event metadata (no body) should
+     * subscribe to the `clipboard.clip.captured` typed-bus topic via
+     * `context.events.subscribeTopic(...)` instead.
+     */
+    subscribe(handler: (clip: ClipItem) => void): Promise<ClipboardSubscription>;
+
+    /** Hard-delete a clip. */
+    delete(id: string): Promise<boolean>;
+
+    /** Set the favourite flag on a clip. */
+    favorite(id: string, isFavorite: boolean): Promise<void>;
+
+    /** Replace the tag set on a clip. */
+    tag(id: string, tags: string[]): Promise<void>;
+}
+
+/** `context.clipboard.bundles.*` — context bundles. Permission: `clipboard.bundles`. */
+export interface ClipboardBundlesAPI {
+    create(name: string): Promise<ContextBundle>;
+    update(bundle: ContextBundle): Promise<void>;
+    addClip(bundleId: string, clipId: string, notes?: string | null): Promise<void>;
+    removeClip(bundleId: string, clipId: string): Promise<void>;
+    /**
+     * Render a bundle to the requested format. Returns the rendered text.
+     * Format vocabulary: `"markdown" | "json" | "xml" | "plainText"`.
+     * Unknown tokens reject with `INVALID_ARGUMENT`.
+     */
+    export(bundleId: string, format: BundleExportFormat): Promise<string>;
+    list(): Promise<ContextBundle[]>;
+    get(bundleId: string): Promise<ContextBundle | null>;
+    delete(bundleId: string): Promise<void>;
+}
+
+export interface ClipboardTransformsAPI {
+    /** Permission: `clipboard.transform.register`. */
+    register(
+      definition: ClipTransformDefinition,
+      handler: (clip: ClipItem) => Promise<ClipItem | null> | ClipItem | null
+    ): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardRulesAPI {
+    /** Permission: `clipboard.rule.register`. */
+    register(
+      definition: ClipRuleDefinition,
+      handler: (clip: ClipItem) => Promise<RuleVerdict> | RuleVerdict
+    ): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardRetentionPredicatesAPI {
+    /** Permission: `clipboard.retention.predicate.register`. */
+    register(
+      definition: ClipRetentionPredicateDefinition,
+      predicate: (clipId: string) => Promise<boolean> | boolean
+    ): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardDestinationsAPI {
+    /**
+     * Declarative-only in v1. Permission: `clipboard.destination.register`.
+     * Definitions surface in `listDestinations()` / palette but `paste()`
+     * to a non-built-in id throws `DESTINATION_NOT_EXECUTABLE_IN_V1`.
+     */
+    register(definition: ClipDestinationDefinition): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardSourcesAPI {
+    /**
+     * Declarative-only in v1. Permission: `clipboard.source.register`. No
+     * engine API invokes registered sources in v1.
+     */
+    register(definition: ClipSourceDefinition): Promise<ClipboardSubscription>;
+}
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+/**
+ * Discriminator over every clip kind that flows through the system.
+ * Used on read paths (`ClipItem.kind`, `query` results) where the
+ * clipboard engine may surface clips of any kind — including
+ * `"custom"` clips contributed by 3rd-party plugins via the v1.1
+ * `clipboard.contentType` extension point (or kept as opaque
+ * post-uninstall remnants per epic §10).
+ */
+export type ClipKind = "text" | "richText" | "image" | "file" | "url" | "code" | "custom";
+
+/**
+ * The subset of clip kinds the JS bridge can actually accept on
+ * write paths in v1. `"custom"` requires `pluginId` + `typeId`
+ * sidechannels that JS callers cannot supply directly (the host
+ * `clipboard.contentType` extension point is Swift-only in v1), and
+ * `"url"` / `"code"` are auto-detected from text content rather than
+ * caller-classified.
+ */
+export type IngestClipKind = "text" | "richText" | "image" | "file";
+
+/**
+ * The subset of clip kinds the JS bridge accepts on filter/matches
+ * arrays (`history.query({ kinds })`, `transforms.register({ matches })`,
+ * `destinations.register({ supports })`). Excludes `"custom"` because
+ * the JS bridge cannot reconstruct the `(pluginId, typeId)` tuple
+ * needed to compare against a custom kind. Plugins that need to
+ * filter on custom clips should use `clipboard.history.query({})`
+ * and post-filter in JS.
+ */
+export type ClipKindFilter = "text" | "richText" | "image" | "file" | "url" | "code";
+
+export type RuleVerdict =
+    | "capture"
+    | "skipSilent"
+    | "skipWithToast"
+    | "transformAll"
+    | "requireConfirmation"
+    | { verdict: "capture" | "skipSilent" | "skipWithToast" | "transformAll" | "requireConfirmation" };
+
+export type BundleExportFormat = "markdown" | "json" | "xml" | "plainText";
+
+export type ClipDestinationRisk = "read" | "write" | "external" | "destructive";
+
+export type ClipDestinationApproval = "auto" | "user" | "dangerous";
+
+export type ClipSourceTriggerKind = "onDemand" | "continuous" | "event";
+
+export interface ClipboardSubscription {
+    /** Revoke the registration / subscription. Idempotent. */
+    cancel(): Promise<void>;
+}
+
+interface BlobRef {
+    id: string;
+    namespace: string;
+    mimeType: string;
+    byteCount: number;
+    sha256: string;
+    ownerPluginId: string;
+}
+
+export interface ClipMetadata {
+    sourceAppBundleId?: string;
+    sourceAppName?: string;
+    windowTitle?: string;
+    windowTitleConfidence: "none" | "guessed" | "confirmed";
+    gitRepo?: string;
+    gitBranch?: string;
+    gitConfidence: "none" | "guessed" | "confirmed";
+    detectedLanguage?: string;
+    tokenCountEstimate?: number;
+    urlInClip?: string;
+    /** Populated for `kind: "file"` clips. */
+    filename?: string;
+    /** Populated for `kind: "file"` (and optionally `kind: "image"`) clips. */
+    uti?: string;
+}
+
+export interface ClipItem {
+    id: string;
+    kind: ClipKind;
+    plainText?: string;
+    imageRef?: BlobRef;
+    fileRefs?: BlobRef[];
+    richTextRef?: BlobRef;
+    metadata: ClipMetadata;
+    tags: string[];
+    favorite: boolean;
+    /** Wallclock capture time, milliseconds since epoch. */
+    capturedAt: number;
+    /** Wallclock last-seen time (bumps on identical re-capture). */
+    lastSeenAt: number;
+    /** SHA-256 hex of canonical content bytes. */
+    contentHash: string;
+    /** Set when `kind === "custom"`. */
+    customPluginId?: string;
+    /** Set when `kind === "custom"`. */
+    customTypeId?: string;
+}
+
+export interface ContextBundle {
+    id: string;
+    name: string;
+    clipIds: string[];
+    /** Per-clip notes keyed by clipId. */
+    notes: Record<string, string>;
+    /** ms since epoch. */
+    createdAt: number;
+    /** ms since epoch. */
+    updatedAt: number;
+}
+
+export interface ClipFilter {
+    text?: string;
+    /**
+     * Kind constraint. `"custom"` is intentionally excluded — JS callers
+     * cannot reconstruct the `(pluginId, typeId)` discriminator needed
+     * to compare against a custom clip. Use `query({})` and filter in
+     * JS if your plugin needs to inspect custom clips.
+     */
+    kinds?: ClipKindFilter[];
+    /** ms since epoch. */
+    dateRange?: { start: number; end: number };
+    tags?: string[];
+    sourceAppBundleId?: string;
+    favorite?: boolean;
+    limit?: number;
+}
+
+export interface ClipDestination {
+    id: string;
+    displayName: string;
+    icon?: string;
+    /** `"custom"` excluded — see `ClipKindFilter`. */
+    supports: ClipKindFilter[];
+    /** Public surface so callers can preview elevation requirements. */
+    risk?: ClipDestinationRisk;
+    approval?: ClipDestinationApproval;
+}
+
+export interface ClipTransformDefinition {
+    id: string;
+    displayName: string;
+    /** `"custom"` excluded — see `ClipKindFilter`. */
+    matches?: ClipKindFilter[];
+    priority: number;
+}
+
+export interface ClipRuleDefinition {
+    id: string;
+    displayName?: string;
+    priority: number;
+}
+
+export interface ClipRetentionPredicateDefinition {
+    id: string;
+    displayName?: string;
+}
+
+export interface ClipDestinationDefinition {
+    id: string;
+    displayName: string;
+    icon?: string;
+    /** `"custom"` excluded — see `ClipKindFilter`. */
+    supports?: ClipKindFilter[];
+    risk?: ClipDestinationRisk;
+    approval?: ClipDestinationApproval;
+}
+
+export interface ClipSourceDefinition {
+    id: string;
+    displayName: string;
+    trigger: ClipSourceTriggerKind;
+    permissionScope: string;
+}
+
+/** Per-kind ingest content shape. The bridge enforces this discriminated union. */
+export type ClipIngestContent =
+    | string                 /* kind: "text" */
+    | RichTextIngestContent  /* kind: "richText" */
+    | ImageIngestContent     /* kind: "image" */
+    | FileIngestContent      /* kind: "file" */;
+
+export interface RichTextIngestContent {
+    plainText: string;
+    /** RTF bytes, base64-encoded. */
+    rtf: string;
+}
+
+export interface ImageIngestContent {
+    /** PNG/JPEG/etc bytes, base64-encoded. */
+    dataBase64: string;
+    /** IANA mime type (e.g. `"image/png"`). */
+    mimeType: string;
+}
+
+/**
+ * v1 file-ingest shape. URL-based ingest (`url: "file://…"`) is
+ * **rejected** in v1 — use `context.fileSystem.*` to resolve the URL to
+ * bytes on the JS side, then ingest those bytes here.
+ */
+export interface FileIngestContent {
+    dataBase64: string;
+    filename: string;
+    /** UTI identifier (e.g. `"public.html"`). */
+    uti: string;
+}
+
+export interface ClipIngestMetadata {
+    sourceApp?: string;
+    windowTitle?: string;
+    gitRepoPath?: string;
+    language?: string;
+    filename?: string;
+    uti?: string;
+}
+
+/**
+ * Typed-bus event topic identifiers emitted by the Core Clipboard plugin.
+ * Used with `context.events.subscribeTopic(...)`.
+ */
+export type ClipboardEventTopic =
+    | "clipboard.clip.captured"
+    | "clipboard.clip.transformed"
+    | "clipboard.clip.persisted"
+    | "clipboard.clip.deleted"
+    | "clipboard.clip.pasted"
+    | "clipboard.history.cleared"
+    | "clipboard.bundle.created"
+    | "clipboard.bundle.updated"
+    | "clipboard.bundle.exported";
+
+// ============================================================================
+// ============================================================================
 /**
  * Options for `network.fetch()`.
  */

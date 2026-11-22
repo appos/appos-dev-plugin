@@ -92,48 +92,371 @@ export interface StoreAPI {
      */
     importData(namespace: string, data: string): Promise<void>;
 }
-/** Opaque credential reference. Raw material never crosses into JS. */
-export interface CredentialRef {
-    /** Opaque reference id. */
-    refId: string;
-    /** Credential kind (e.g., "bearer", "apiKey", "oauth"). */
-    kind?: string;
-    /** Human label. */
-    label?: string;
-}
 /**
- * Credential vault (fn-72). Anti-enumeration applies on `use(ref:)` —
- * unknown refs collapse to a sanitized error.
+ * Discriminated union describing the typed kind of a credential. Mirrors the
+ * Swift ``CredentialKind`` Codable envelope (AD-9): `{ type, params }`.
  *
- * Scopes: `vault.store`, `vault.read`, `vault.list`, `vault.share`,
- * `vault.audit`, plus contributor scopes
- * `vault.{type,bridge,rotator}.register` and `vault.policy.contribute`.
+ * Built-in kinds:
+ * - `{ type: "apiKey", params: { service: "openai" } }`
+ * - `{ type: "tokenPair", params: { service: "github" } }`
+ * - `{ type: "bearerToken", params: { service: "slack" } }`
+ * - `{ type: "oauthToken", params: { service: "github", scope: ["repo"] } }`
+ * - `{ type: "basicAuth", params: { service: "jira" } }`
+ * - `{ type: "certKey", params: { label: "prod-mtls" } }`
+ * - `{ type: "sshKey", params: { host: "github.com" } }`
+ * - `{ type: "signedJWT", params: { service: "github" } }`
  *
- * @since fn-72
+ * Plugin-contributed kinds:
+ * - `{ type: "custom", params: { pluginId: "com.acme.vault", typeId: "foo" } }`
+ */
+export type CredentialKindDescriptor =
+  | { type: "apiKey"; params: { service: string } }
+  | { type: "tokenPair"; params: { service: string } }
+  | { type: "bearerToken"; params: { service: string } }
+  | { type: "oauthToken"; params: { service: string; scope: string[] } }
+  | { type: "basicAuth"; params: { service: string } }
+  | { type: "certKey"; params: { label: string } }
+  | { type: "sshKey"; params: { host: string } }
+  | { type: "signedJWT"; params: { service: string } }
+  | { type: "custom"; params: { pluginId: string; typeId: string } };
+
+/** Encoded CredentialSource returned inside CredentialRef (bridge fields are flat). */
+export type CredentialSource =
+  | { type: "keychain" }
+  | { type: "bridge"; bridgeId: string; lookup?: Record<string, string> }
+  | { type: "manual" };
+
+/** find() accepts the encoded source or the legacy nested bridge filter. */
+export type CredentialSourceDescriptor = CredentialSource | {
+  type: "bridge";
+  params: { bridgeId: string; lookup?: Record<string, string> };
+};
+
+/**
+ * Opaque credential reference. Contains no secret material; safe to persist
+ * in the plugin's own storage. Pass `id` to `vault.use(refId, ...)` to access
+ * the material.
+ */
+export interface CredentialRef {
+  /** Stable UUID identifier (primary key in the vault's in-memory index). */
+  id: string;
+  /** Typed kind of credential. */
+  kind: CredentialKindDescriptor;
+  /** Human-readable label (e.g. "GitHub (work)"). */
+  label: string;
+  /** Plugin that originally stored the credential. */
+  ownerPluginId: string;
+  /** Creation timestamp (ISO 8601). */
+  createdAt: string;
+  /** Optional expiry timestamp (ISO 8601). */
+  expiresAt?: string;
+  /** Optional rotator extension id (`credentials.rotator` contribution). */
+  rotatorId?: string;
+  /** Where the material is stored. */
+  source: CredentialSource;
+}
+
+/**
+ * Input discriminated union for `vault.store(kind, label, material)`. The
+ * material type must match the declared credential kind — Swift validates
+ * the pairing and rejects mismatches.
+ */
+export type VaultStoreInput =
+  | { type: "string"; value: string }
+  | { type: "tokenPair"; accessToken: string; refreshToken?: string }
+  | { type: "basicAuth"; username: string; password: string }
+  | { type: "data"; base64: string };
+
+/** Selectors that may be used to place one field of opaque Vault material. */
+export type VaultTemplateSecretField =
+  | "string"
+  | "accessToken"
+  | "refreshToken"
+  | "username"
+  | "password";
+
+/** A literal JSON value in a Vault request body template. */
+export interface VaultTemplateLiteralNode {
+  type: "literal";
+  value: AnyJSONValue;
+}
+
+/** A secret field resolved host-side from a handle passed to `vault.use`. */
+export interface VaultTemplateSecretNode {
+  type: "secret";
+  handleId: string;
+  field: VaultTemplateSecretField;
+}
+
+/** A JSON object node. Object keys must be unique. */
+export interface VaultTemplateObjectNode {
+  type: "object";
+  fields: Array<{ name: string; value: VaultTemplateJSONNode }>;
+}
+
+/** A JSON array node. */
+export interface VaultTemplateArrayNode {
+  type: "array";
+  items: VaultTemplateJSONNode[];
+}
+
+export type VaultTemplateJSONNode =
+  | VaultTemplateLiteralNode
+  | VaultTemplateSecretNode
+  | VaultTemplateObjectNode
+  | VaultTemplateArrayNode;
+
+/** A string literal or secret field in a form-encoded body. */
+export type VaultTemplateTextNode =
+  | { type: "literal"; value: string }
+  | VaultTemplateSecretNode;
+
+/** Host-side credential insertion into JSON or form-encoded request bodies. */
+export type VaultBodyTemplate =
+  | { encoding: "json"; value: VaultTemplateJSONNode }
+  | { encoding: "form"; fields: Array<{ name: string; value: VaultTemplateTextNode }> };
+
+/** One path segment, encoded by the host before the request leaves the process. */
+export type VaultPathTemplateSegment =
+  | { type: "literal"; value: string }
+  | VaultTemplateSecretNode;
+
+/** Host-side credential insertion into URL path segments. */
+export interface VaultPathTemplate {
+  segments: VaultPathTemplateSegment[];
+  trailingSlash?: boolean;
+}
+
+/**
+ * Request descriptor passed to `vault.buildRequest(handleId, descriptor)`.
+ * The vault reads credential material server-side and injects it into an auth
+ * header, query item, body template, or path template. JS receives only an
+ * opaque, single-use request ID, never the credential URL or material.
+ */
+export interface VaultRequestDescriptor {
+  /** Request URL (must be HTTPS for non-localhost). */
+  url: string;
+  /** HTTP method (default: "GET"). */
+  method?: string;
+  /** Additional headers (non-auth). Record of `name → value`. */
+  headers?: Record<string, string>;
+  /** Request body as a UTF-8 string. */
+  body?: string;
+  /** Optional binary body as base64. Takes precedence over `body`. */
+  bodyBase64?: string;
+  /**
+   * Host-side credential insertion into a JSON or form body. Template secret
+   * nodes reference the opaque handle passed to `vault.use`; raw material
+   * never enters JavaScript. This may be combined with `pathTemplate`.
+   */
+  bodyTemplate?: VaultBodyTemplate;
+  /**
+   * Host-side credential insertion into URL path segments. Each segment is
+   * encoded as one path component, so secret delimiters cannot alter the
+   * request route. A path template requires at least one secret segment and
+   * disables redirects. This may be combined with `bodyTemplate`.
+   */
+  pathTemplate?: VaultPathTemplate;
+  /**
+   * Header name to inject auth into.
+   * - `"bearer"` / `"basic"`: defaults to `"Authorization"`.
+   * - `"apiKey"`: required unless `queryParameterName` is supplied.
+   * - `"raw"`: required.
+   * Mutually exclusive with `queryParameterName`.
+   */
+  headerName?: string;
+  /**
+   * Inject an API key as a query item instead of a header. Valid only with
+   * `scheme: "apiKey"` and no `headerName`. Must be a nonempty ASCII name
+   * containing only letters, digits, `-`, `.`, `_`, or `~`.
+   * Rejects an existing query item with the same decoded name. The host
+   * encodes the credential once and keeps the resulting URL opaque.
+   * Query-authenticated requests reject redirects.
+   */
+  queryParameterName?: string;
+  /**
+   * Auth scheme. Controls how the material is injected:
+   * - `"bearer"` → `Authorization: Bearer <accessToken>`
+   * - `"basic"` → `Authorization: Basic base64(<user:pass>)`
+   * - `"apiKey"` → `<headerName>: <value>` or a `queryParameterName` query item
+   * - `"raw"` → `<headerName>: <value>` (no prefix)
+   * - `"none"` → no header; required when the primary handle is used only
+   *   by a body or path template
+   */
+  scheme: "bearer" | "basic" | "apiKey" | "raw" | "none";
+}
+
+/** Creation-time destination restriction; never grants network authority. */
+export interface VaultStorePolicy {
+  allowedHTTPSOrigin: string;
+}
+
+/** Non-secret metadata for native setup; no material or caller authority IDs. */
+export interface VaultSetupRequest {
+  service: string;
+  keyName: string;
+  origin: string;
+}
+
+export type VaultSetupStatus = "saved" | "existing" | "cancelled" | "expired" | "denied" | "unavailable" | "busy" | "failed" | "indeterminate";
+
+export type VaultSetupResult =
+  | { status: "saved"; keyRef: string }
+  | { status: "existing"; keyRef: string }
+  | { status: Exclude<VaultSetupStatus, "saved" | "existing">; keyRef?: never };
+
+/**
+ * Credentials Vault namespace (`context.vault`, fn-72).
+ *
+ * **Security invariant**: no method on this namespace returns raw credential
+ * material. `use()` hands JS an opaque handle id; the only way to consume
+ * the material is via the server-side builders `buildRequest` / `injectHeader`
+ * which write auth directly into a `URLRequest` held by the host.
+ *
+ * **Handle constraints**:
+ * - Max 4 concurrent live handles per plugin.
+ * - 5-second TTL per handle.
+ * - Single-use: the first `buildRequest` / `injectHeader` call invalidates
+ *   the handle (the callback-scoped TTL is a safety net).
+ *
+ * Permissions (see `vault.*` scopes in the plugin manifest):
+ * - `store`, `rotate`, `revoke` → `vault.store`
+ * - `find`                       → `vault.list`
+ * - `use`                        → `vault.read`
  */
 export interface VaultAPI {
-    /** Stores credential material; returns an opaque ref. [vault.store] */
-    store(kind: string, label: string, material: AnyJSONValue): Promise<CredentialRef>;
-    /** Finds credential refs by kind/label/source. [vault.list] */
-    find(kind?: string, label?: string, source?: string): Promise<CredentialRef[]>;
-    /** Uses a credential inside a scoped callback. [vault.read] */
-    use<T>(refId: string, purpose: string, body: (handle: unknown) => T | Promise<T>): Promise<T>;
-    /**
-     * Builds a server-held URLRequest from a credential handle. Returns a
-     * single-use `requestId` for `network.executeRequest` — JS never sees the
-     * raw token.
-     */
-    buildRequest(handleId: string, descriptor: AnyJSONValue): Promise<string>;
-    /**
-     * Injects an auth header into a server-held request. Returns a NEW
-     * requestId; the old one is consumed.
-     */
-    injectHeader(handleId: string, requestId: string, headerName: string, scheme: string): Promise<string>;
-    /** Rotates credential material behind a ref. */
-    rotate(refId: string): Promise<void>;
-    /** Revokes a credential ref. */
-    revoke(refId: string): Promise<void>;
+  /**
+   * Opens native credential selection or masked entry for active, unprotected
+   * JavaScript user or Store plugins in the originating window. Call directly from
+   * a native WebPanel message/request handler, before an await. The host binds the
+   * current registration, activation-captured manifest and actually loaded declared
+   * entrypoint (two files, 64 MiB combined) to that actual runtime and live window.
+   * Requires current approved vault.store/read/list and network access to the exact
+   * HTTPS origin; identity and permissions are rechecked through selection/commit.
+   * Native setup grants no Builder deployment or ACP authority; those routes retain
+   * their verified Builder binding. Saved-key use requires native selection.
+   * Requests expire after 120 seconds; concurrent requests are busy.
+   * A delayed/unrelated call without native origin returns unavailable. Retired
+   * views/windows may settle terminal status in the same live app runtime, with
+   * no ref; unavailable can follow a committed save and is not proof of no write.
+   * Raw keys never enter JavaScript. Retired/replaced runtimes get no late callback.
+   */
+  requestSetup(request: VaultSetupRequest): Promise<VaultSetupResult>;
+  /**
+   * Stores a new credential and returns its opaque ref.
+   *
+   * Requires `vault.store` permission.
+   *
+   * @param kind - Credential kind descriptor.
+   * @param label - Human-readable label (non-empty).
+   * @param material - Typed material input (validated against `kind`).
+   * @param policy - Optional immutable exact HTTPS origin restriction. Omitted or
+   *   `undefined` preserves unscoped storage. A supplied policy must have exactly
+   *   the own enumerable field `allowedHTTPSOrigin`, a valid HTTPS-origin string.
+   *   Invalid shapes/origins reject with `INVALID_ARGUMENT` before writing.
+   *   Manifest domains and sharing grants still apply; this never widens them.
+   * @returns Promise resolving to the created `CredentialRef`.
+   */
+  store(
+    kind: CredentialKindDescriptor,
+    label: string,
+    material: VaultStoreInput,
+    policy?: VaultStorePolicy
+  ): Promise<CredentialRef>;
+
+  /**
+   * Finds credential refs matching a filter.
+   *
+   * Requires `vault.list` permission.
+   *
+   * @param kind - Optional kind filter.
+   * @param label - Optional exact-label filter.
+   * @param source - Optional source filter. When `{ type: "bridge", params: { lookup } }`
+   *   is supplied, the vault uses a non-enumerating bridge probe instead of listing.
+   */
+  find(
+    kind?: CredentialKindDescriptor | null,
+    label?: string | null,
+    source?: CredentialSourceDescriptor | null
+  ): Promise<CredentialRef[]>;
+
+  /**
+   * Opens a scoped material handle and invokes the callback with an opaque
+   * handle id (UUID string). The callback is expected to pass the handle
+   * to `vault.buildRequest` or `vault.injectHeader` — those server-side
+   * builders consume the handle and return a request id for
+   * `context.network.executeRequest(requestId)`.
+   *
+   * The handle is invalidated on first builder call, TTL expiry (5s), or
+   * callback settlement — whichever comes first. Material bytes are zeroed
+   * (`memset_s`) on invalidation.
+   *
+   * Requires `vault.read` permission.
+   *
+   * @param refId - Credential ref UUID.
+   * @param purpose - Free-form purpose string recorded in the audit log.
+   * @param body - Callback receiving the opaque handle id; may return a Promise.
+   * @returns Promise resolving to the callback's return value.
+   */
+  use<T>(
+    refId: string,
+    purpose: string,
+    body: (handleId: string) => T | Promise<T>
+  ): Promise<T>;
+
+  /**
+   * Constructs a `URLRequest` with auth injected server-side. Consumes the
+   * handle (single-use). Returns an opaque request id to pass to
+   * `context.network.executeRequest(requestId)`.
+   *
+   * @param handleId - Material handle id from `vault.use(...)` callback.
+   * @param descriptor - Request descriptor.
+   * @returns Promise resolving to a single-use request id string.
+   */
+  buildRequest(
+    handleId: string,
+    descriptor: VaultRequestDescriptor
+  ): Promise<string>;
+
+  /**
+   * Injects an auth header into a previously-registered request. Consumes
+   * the handle (single-use) AND the existing request id. Returns a new
+   * request id (old id is invalidated) that preserves single-use semantics.
+   *
+   * @param handleId - Material handle id.
+   * @param requestId - Existing request id produced by a prior `buildRequest` or `injectHeader`.
+   * @param headerName - Name of the header to inject.
+   * @param scheme - Auth scheme (see `VaultRequestDescriptor.scheme`).
+   * @returns Promise resolving to the new request id string.
+   */
+  injectHeader(
+    handleId: string,
+    requestId: string,
+    headerName: string,
+    scheme: "bearer" | "basic" | "apiKey" | "raw"
+  ): Promise<string>;
+
+  /**
+   * Rotates the credential via its registered rotator extension. No-op if
+   * no rotator is configured for the credential.
+   *
+   * Requires `vault.store` permission.
+   */
+  rotate(refId: string): Promise<true>;
+
+  /**
+   * Revokes and deletes the credential.
+   *
+   * Requires `vault.store` permission.
+   */
+  revoke(refId: string): Promise<true>;
 }
+
+// ============================================================================
+// ============================================================================
+
+export type VaultNamespace = VaultAPI;
+
 /** Typed, schema-validated public action definition (fn-89). */
 export interface ActionDefinition {
     /** Local action id (qualified as `<pluginId>:<id>` platform-wide). */
@@ -244,6 +567,8 @@ export interface SchedulerRunResult {
     /** Additional run fields. */
     [key: string]: AnyJSONValue | undefined;
 }
+export interface SchedulerJobSummary { jobId: string; name: string; enabled: boolean; nextFire: string | null; }
+export interface SchedulerJobPage { jobs: SchedulerJobSummary[]; nextCursor: string | null; }
 /**
  * Trigger-kind-agnostic job engine (fn-90). Built-in triggers: interval,
  * cron (DST-safe), notification (event-bus), fsEvents, calendar, powerState,
@@ -259,6 +584,8 @@ export interface SchedulerAPI {
         token: string;
         jobId: string;
     }>;
+    listJobs(limit?: number, cursor?: string): Promise<SchedulerJobPage>;
+    acquire(jobId: string): Promise<{ token: string; jobId: string }>;
     /** Cancels (removes) a job. */
     cancel(token: string): Promise<void>;
     /** Pauses a job. */

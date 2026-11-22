@@ -178,7 +178,7 @@ The leading `;` on the globalThis assignments prevents ASI hazards. **Use
 | Notify the user (routable) | `ctx.notifications.emit()` | User rules pick the channel — never the emitter. |
 | Toast / HUD / alert (always local) | `ctx.feedback.toast()` / `.hud()` / `.alert()` | `notify()` auto-routes by focus state. |
 | Durable, queryable storage | `ctx.store` | Document + KV namespaces; prefer over `cache`/`storage` for real data. |
-| Secrets | Host MCP setup → `ctx.vault` | Builder API keys: deploy first, discover `appos_setup_credential`; native masked entry only, then opaque refs + `buildRequest`/`network.executeRequest` (see reference). |
+| Secrets | `ctx.vault.requestSetup()` → `ctx.vault` | Installed plugins use the native masked WebPanel setup before an await, then opaque refs + `buildRequest`/`network.executeRequest`; Builder agents may separately use the host MCP setup route. |
 | Persistent small state (queue, prefs) | `ctx.cache.set(key, value, { persist: true })` | `cache.get()` returns deserialized values — do NOT `JSON.parse`. |
 | Run a CLI with streaming output | `ctx.ui.pipeShellToWebPanel(panelId, shellOpts)` | **On `ctx.ui`, NOT `ctx.shell`.** 120s hard cap — resume-loop long jobs. |
 | File-aware filters (smart folders) | `ctx.smartFolders.registerFilterType()` | Synchronous `evaluate` closure; rebuild lookups on state change. |
@@ -581,15 +581,11 @@ For working examples read `patterns.md` in this directory and the flagship
 `appos-plugin-ytdlp` (https://github.com/appos/appos-plugin-ytdlp — public;
 prefer a local clone). Canonical developer docs: https://docs.appos.space.
 
-> **Stale-README warning:** the README packed inside the published
-> `@appos.space/plugin-types@3.0.0` tarball predates the 3.0.0 surface (old
-> counts, old spellings). npm tarballs are immutable, so it will stay wrong
-> for the whole 3.0.0 line. Trust the `dist/*.d.ts` declarations (mirrored
-> here) and this reference, never the package README.
+> Trust the mirrored `dist/*.d.ts` declarations and this reference over the
+> stale README bundled in the immutable 3.0.0 npm tarball.
 
-Host version: check `/Applications/AppOS.app/Contents/Info.plist` →
-`CFBundleShortVersionString` (currently `1.0.0`). `minHostVersion` in
-`plugin.json` compares against THAT, never against the SDK version.
+`minHostVersion` compares against the host app's
+`CFBundleShortVersionString`, never the SDK version.
 
 ## The PluginContext
 
@@ -632,30 +628,11 @@ The surface splits into two waves:
 
 ### Original host namespaces
 
-| Namespace | Interface | Purpose | Permissions required |
-|---|---|---|---|
-| `ctx.commands` | `CommandsAPI` | Register commands for palette + shortcuts | (none) |
-| `ctx.fileOps` | `FileOpsAPI` | Read/write/watch filesystem, active dir, move/copy/delete | `filesystem.read`, `filesystem.write`, `filesystem.watch` |
-| `ctx.ui` | `UIAPI` | Panels (`registerPanel`, `registerWebPanel`, `registerActivityView`), status bar, context menus, sheets, `postToWebPanel`, `onWebPanelMessage`, `pipeShellToWebPanel`, pane tabs | `ui.*` (e.g. `ui.sidebar`, `ui.webPanel`) |
-| `ctx.storage` | `StorageAPI` | Legacy synchronous KV (plaintext + keychain). For durable document/KV storage use `ctx.store` | `keychain.plugin` for secure entries |
-| `ctx.settings` | `SettingsAPI` | Read/watch user-configurable settings from the manifest | (none) |
-| `ctx.extensionPoints` | `ExtensionPointsAPI` | Declare/contribute extension points between plugins | `interPlugin.declare`, `interPlugin.contribute` |
-| `ctx.dataContracts` | `DataContractsAPI` | Expose queryable data to other plugins | `interPlugin.declare`, `interPlugin.query` |
-| `ctx.interPluginEvents` | `InterPluginEventsAPI` | Legacy pub/sub between plugins (permanent alias of the typed event bus) | `interPlugin.declare`, `interPlugin.emit` |
-| `ctx.smartFolders` | `SmartFoldersAPI` | Custom filter types for smart folders | `filesystem.read` |
-| `ctx.preview` | `PreviewAPI` | File preview registry queries | `filesystem.read` |
-| `ctx.events` | `EventsAPI` | Host events (`menubar.clicked`, `app.willQuit`, navigation) + typed event-bus topics (`declareTopic`, `emitTopic`, `subscribeTopic`, `replay`) | per-event; topics need `events.*` scopes |
-| `ctx.network` | `NetworkAPI` | HTTP fetch and file download | `network.outbound` / `network.unrestricted` |
-| `ctx.shell` | `ShellAPI` | Execute allowlisted shell commands (streaming via `onData`) | `shell.execute` |
-| `ctx.clipboard` | `ClipboardAPI` | System clipboard + the fn-91 history/bundles engine (see below) | `clipboard.read`, `clipboard.write`, `clipboard.history.*`, `clipboard.bundles` |
-| `ctx.shortcuts` | `ShortcutsAPI` | Keyboard shortcuts bound to registered commands | `ui.shortcuts` |
-| `ctx.themes` | `ThemesAPI` | Register/manage color themes | `ui.themes` |
-| `ctx.workspaces` | `WorkspacesAPI` | Register/apply dual-pane workspace templates | `workspaces` |
-| `ctx.cache` | `CacheAPI` | Memory+SQLite cache with TTL | `cache` |
-| `ctx.feedback` | `FeedbackAPI` | Toasts, HUD, alert, adaptive notify | `feedback`, `feedback.confirm` |
-| `ctx.oauth` | `OAuthAPI` | OAuth 2.0 + PKCE | `oauth`, `oauth.<provider>` |
-| `ctx.menubar` | `MenubarAPI` | NSStatusItem management (`register`, `setBadge`, `setContent`) | `menubar` |
-| `ctx.lifecycle` | `LifecycleAPI` | Dependency status: `getDependencyStatus()`, `recheckDependencies()`, `onDependencyStatusChanged()` — all host-wired and safe to call | (none) |
+The original host namespaces cover commands, file operations and watches, UI,
+settings, storage, events, network, shell, clipboard, shortcuts, themes,
+workspaces, cache, feedback, OAuth, menubar, and lifecycle. Their complete
+signatures and permission annotations live in the mirrored `plugin-api/*.d.ts`
+modules below. Use those declarations as the contract when generating code.
 
 ### Core-plugin namespaces
 
@@ -842,21 +819,30 @@ await ctx.store.setKV('myplugin:library', 'lastSync', new Date().toISOString());
 QUIRK: the import method is `importData(namespace, data)` — `import` is a
 reserved word. `export(namespace)` returns base64 JSONL.
 
-#### `ctx.vault` — Builder API keys
+#### `ctx.vault` — native credential setup and request templates
 
-Build key-free; end normally. Host validation may offer Deploy despite retained
-failed-tool warnings; pending/in-progress/unknown block. Never promise visible
-actions or install/task success. Deploy/associate successfully first; Open App
-if offered afterward. `deploy_required`: no held tool/install/continuation; setup next turn.
+Build key-free. An installed plugin may call
+`ctx.vault.requestSetup({ service, keyName, origin })` directly from its trusted
+native WebPanel callback. The host validates exact pathless HTTPS origin,
+declared network scope, and `vault.store`/`vault.read`/`vault.list` grants,
+then presents a native masked entry or saved-key picker. The plugin receives
+only `{ status: "saved" | "existing", keyRef }` or a sanitized terminal status
+(`cancelled`, `expired`, `denied`, `unavailable`, `busy`, `failed`, or
+`indeterminate`). Never collect raw keys in chat, plugin forms, JavaScript,
+source, `.env`, shell, clipboard, or logs. A missing or delayed native call
+fails visibly and does not fall back to raw material.
 
-Approve `vault.store`, `vault.read`, `vault.list`, `network.outbound` +
-`networkDomains` (or approved `network.unrestricted`). Discover MCP
-`appos_setup_credential(service,keyName,origin)` (rotating owner/generation prefix,
-not ctx API). Metadata only: pathless exact HTTPS origin, optional port, no
-trailing slash/query/fragment/userinfo. Host admits/displays it; URL opens native
-masked entry. User enters key there only: no chat/forms/JS/UI/source/`.env`/
-shell/clipboard/logs. Status + opaque `keyRef` only for saved/existing. Missing/
-denied capability fails visibly; no raw fallback. Refs are non-secret metadata.
+The returned opaque ref is consumed through `ctx.vault.use` and
+`ctx.vault.buildRequest`. Header auth uses `scheme: "bearer"` or
+`scheme: "apiKey"` with `headerName`; query auth uses `scheme: "apiKey"` with
+`queryParameterName`. Body and path templates use typed secret nodes so the
+secret never enters plugin memory. Unsupported template shapes are rejected,
+and redirects cannot widen the signed origin policy.
+
+Builder setup remains a separate route. A Builder should discover the MCP
+`appos_setup_credential(service,keyName,origin)` tool after deploy and then
+open the installed plugin's native setup UI. The MCP tool is not a
+`ctx.vault` API and must not be presented as one.
 
 Runtime: consume returned ref; narrow the SDK’s unknown handle:
 
@@ -2472,285 +2458,9 @@ the plugin from Settings → Plugins. Verify host:
 defaults read /Applications/AppOS.app/Contents/Info.plist CFBundleShortVersionString
 ```
 
-## 21. WebView panel with plugin-to-webview messaging
+## 21. WebView messaging and streaming
 
-**Full plugin structure** showing `plugin.json` + `src/main.ts` +
-`webview/main/` with external JS/CSS (CSP-compliant).
-
-### plugin.json
-
-```json
-{
-    "id": "space.appos.mytools",
-    "name": "My Tools",
-    "version": "1.0.0",
-    "runtime": "javascript",
-    "entrypoint": "dist/main.js",
-    "minHostVersion": "1.0.0",
-    "activation": { "events": ["onStartup"] },
-    "permissions": ["ui.webPanel", "shell.execute", "filesystem.read", "cache", "feedback"],
-    "shellCommands": ["mytool"]
-}
-```
-
-### src/main.ts
-
-```ts
-import type { PluginContext } from '@appos.space/plugin-types';
-import { urlToPath } from '@appos.space/plugin-utils';
-
-const disposables: Array<() => void | Promise<void>> = [];
-let disposed = false;
-
-async function activate(ctx: PluginContext): Promise<void> {
-    disposed = false;
-    // Register with SHORT id — runtime auto-prefixes to {pluginId}.main-panel
-    const panelToken = ctx.ui.registerWebPanel('main-panel', {
-        title: 'My Tools',
-        icon: 'wrench',
-        htmlPath: 'webview/main/index.html',
-        allowNavigation: false,
-    });
-    disposables.push(() => {
-        if (typeof panelToken === 'string') ctx.ui.unregister(panelToken);
-    });
-
-    // SECURITY: messages are SEMANTIC intents, never shell-shaped — the
-    // plugin hardcodes command + argv per intent. NEVER forward a command
-    // or argv array from webview input into ctx.shell.execute.
-    const messageToken = ctx.ui.onWebPanelMessage('main-panel', (envelope) => {
-        if (disposed) return;
-        if (typeof envelope.data !== 'object' || envelope.data === null) return;
-        const raw = envelope.data as Record<string, unknown>;
-        if (raw.v !== 1 || typeof raw.type !== 'string') return;
-
-        if (raw.type === 'show-version') {
-            Promise.resolve().then(() => showVersion(ctx)).catch((err) => {
-                const name = err instanceof Error ? err.constructor.name : 'unknown';
-                console.error(`[mytools] showVersion failed (${name})`);
-            });
-        }
-        // Unknown message types are dropped — no generic fallthrough.
-    });
-    disposables.push(() => {
-        if (typeof messageToken === 'string') ctx.ui.unregister(messageToken);
-    });
-
-    const requestToken = ctx.ui.onWebPanelRequest('main-panel', async (envelope) => {
-        if (disposed) return { v: 1, type: 'error', message: 'plugin disposed' };
-        if (typeof envelope.data !== 'object' || envelope.data === null) {
-            return { v: 1, type: 'error', message: 'invalid payload' };
-        }
-        const raw = envelope.data as Record<string, unknown>;
-        if (raw.v !== 1 || typeof raw.type !== 'string') {
-            return { v: 1, type: 'error', message: 'unsupported protocol version' };
-        }
-        if (raw.type === 'get-status') {
-            return { v: 1, type: 'status', ready: true };
-        }
-        return { v: 1, type: 'error', message: 'unknown request' };
-    });
-    disposables.push(() => {
-        if (typeof requestToken === 'string') ctx.ui.unregister(requestToken);
-    });
-}
-
-// One function per intent: command + argv are HARDCODED here, never taken
-// from the webview message.
-async function showVersion(ctx: PluginContext): Promise<void> {
-    if (disposed) return; // re-check: dispatch is async, disposal may have raced
-    // T1 plugins must use cwd within active pane roots
-    const activeDir = await ctx.fileOps.getActiveDirectory();
-    const cwd = activeDir ? urlToPath(activeDir) : undefined;
-    if (!cwd) return;  // no active directory — cannot run
-
-    ctx.ui.postToWebPanel('main-panel', { v: 1, type: 'started' });
-
-    const result = await ctx.shell.execute({
-        command: 'mytool',          // fixed binary (must be in shellCommands)
-        args: ['--version'],        // fixed argv for this intent
-        cwd,
-        onData: (chunk) => {
-            ctx.ui.postToWebPanel('main-panel', {
-                v: 1, type: 'output',
-                stream: chunk.stream,
-                data: chunk.data,
-            });
-        },
-    });
-
-    ctx.ui.postToWebPanel('main-panel', {
-        v: 1, type: 'finished',
-        exitCode: result.exitCode,
-    });
-}
-
-async function deactivate(): Promise<void> {
-    disposed = true; // also guards callbacks on older hosts (pattern 6)
-    while (disposables.length) {
-        const d = disposables.pop();
-        try { await d?.(); } catch (err) { console.error('[plugin] Dispose error:', err); }
-    }
-}
-
-;(globalThis as any).activate = activate;
-;(globalThis as any).deactivate = deactivate;
-```
-
-### webview/main/index.html
-
-```html
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <link rel="stylesheet" href="styles.css">
-</head>
-<body>
-    <div id="output"></div>
-    <button id="run">Run</button>
-    <script type="module" src="app.js"></script>
-</body>
-</html>
-```
-
-### webview/main/styles.css
-
-```css
-/* Host-injected design tokens — update live on theme change */
-body {
-    margin: 0;
-    padding: 16px;
-    background-color: var(--twopanez-bg);
-    color: var(--twopanez-text);
-}
-
-#output {
-    background: var(--twopanez-bg-surface);
-    font-family: 'SF Mono', monospace;
-    white-space: pre-wrap;
-}
-
-button {
-    background: var(--twopanez-accent);
-    color: var(--twopanez-bg);
-}
-```
-
-### webview/main/app.js
-
-```js webview
-// Strict checkJs-clean; requires webview/twopanez.d.ts (extension-api.md).
-/** @typedef {{ v: number, type: string, [key: string]: unknown }} ProtocolMessage */
-
-const output = document.getElementById('output');
-const runBtn = document.getElementById('run');
-if (!output || !runBtn) throw new Error('missing #output/#run');
-
-// Receive protocol messages from plugin via postToWebPanel
-window.twopanez.onMessage((data) => {
-    const msg = /** @type {Partial<ProtocolMessage> | null} */ (data);
-    if (typeof msg !== 'object' || msg === null || msg.v !== 1 || typeof msg.type !== 'string') return;
-    if (msg.type === 'started') output.textContent = '';
-    if (msg.type === 'output' && typeof msg.data === 'string') output.textContent += msg.data;
-    if (msg.type === 'finished') output.textContent += `\n[exit ${msg.exitCode}]`;
-});
-
-runBtn.addEventListener('click', () => {
-    // Fire-and-forget SEMANTIC intent — the plugin decides what to execute.
-    window.twopanez.send({ v: 1, type: 'show-version' });
-});
-
-// Request/response example
-async function checkStatus() {
-    const result = await window.twopanez.request({ v: 1, type: 'get-status' });
-    console.log('Plugin status:', result);
-}
-checkStatus();
-```
-
-**Key points:**
-- Register the SHORT id `main-panel` — runtime auto-prefixes to
-  `{pluginId}.main-panel`
-- **WebView messages are semantic intents** (`show-version`), never
-  shell-shaped (`{ command, args }`) — the plugin hardcodes command + argv
-  per intent, so webview input can never steer `ctx.shell.execute`
-- All JS and CSS are external files (CSP blocks inline `<script>` and
-  `<style>`)
-- WebView `.js` is checked by the strict `checkJs` `tsconfig.webview.json`
-  (`webview-panels` skill): ship the `window.twopanez` ambient declaration
-  from `extension-api.md` ("WebView-side bridge") as `webview/twopanez.d.ts`,
-  JSDoc-narrow payloads, null-check elements — as in `app.js` above
-- `window.twopanez.send()` / `.request()` go webview→plugin;
-  `.onMessage()` receives `postToWebPanel` pushes
-- With `pipeShellToWebPanel`, shell chunks arrive via `onMessage`
-  alongside protocol messages — filter on `msg.stream` (§22)
-
-## 22. Streaming shell to WebView pipe (pipeShellToWebPanel)
-
-For real-time CLI output in a WebView, `ctx.ui.pipeShellToWebPanel()`
-streams chunks directly to the WebView, bypassing the plugin's JS thread
-(no manual `onData` + `postToWebPanel`).
-
-### src/main.ts
-
-```ts
-import type { PluginContext } from '@appos.space/plugin-types';
-
-async function runWithPipe(ctx: PluginContext, url: string, outputDir: string): Promise<void> {
-    // Chunks go directly to the WebView — no onData needed
-    const result = await ctx.ui.pipeShellToWebPanel('output', {
-        command: 'yt-dlp',
-        args: ['--ignore-config', '--newline', '--progress', url],
-        cwd: outputDir,      // MUST be absolute, tilde-expanded (T1 sandbox)
-        timeout: 119,        // host hard-caps at 120s; leave headroom
-    });
-
-    // Send final status via postToWebPanel (chunks only carry raw output)
-    ctx.ui.postToWebPanel('output', {
-        v: 1,
-        type: 'finished',
-        exitCode: result.exitCode,
-    });
-}
-
-void runWithPipe;
-```
-
-### webview/output/app.js
-
-```js webview
-// Strict checkJs-clean; requires webview/twopanez.d.ts (extension-api.md).
-/** @typedef {{ stream: 'stdout' | 'stderr', data: string, bytesTotal: number }} ShellChunk */
-/** @typedef {{ v: number, type: string, [key: string]: unknown }} ProtocolMessage */
-
-const terminal = document.getElementById('terminal');
-if (!terminal) throw new Error('missing #terminal');
-
-window.twopanez.onMessage((data) => {
-    const msg = /** @type {Partial<ShellChunk & ProtocolMessage> | null} */ (data);
-    if (typeof msg !== 'object' || msg === null) return;
-    // Shell chunks (ShellChunk shape above) have no protocol envelope
-    if (msg.stream === 'stdout' || msg.stream === 'stderr') {
-        const span = document.createElement('span');
-        span.className = msg.stream;
-        span.textContent = msg.data ?? '';
-        terminal.appendChild(span);
-        terminal.scrollTop = terminal.scrollHeight;
-        return;
-    }
-    // Protocol messages from postToWebPanel
-    if (msg.v === 1 && msg.type === 'finished') {
-        terminal.textContent += `\n[Process exited with code ${msg.exitCode}]`;
-    }
-});
-```
-
-**Critical gotchas** — §9's list applies verbatim: method is on `ctx.ui`
-NOT `ctx.shell`, 120s hard cap (resume loops for long jobs), absolute
-tilde-expanded `cwd`, always `--ignore-config`, and chunks fan out to ALL
-panel instances with no instance identifier (per-instance isolation needs
-§9's manual `ctx.shell.execute({ onData })` path).
+Use the WebView registration, typed message, and shell-piping patterns in sections 6–9. The extension API reference contains the complete bridge and CSP contract.
 
 ## 23. Dependency-aware manifest
 
@@ -3084,7 +2794,10 @@ export type ActivationEvent = "onStartup";
 export interface SettingDefinition {
     key: string;
     label: string;
-    type: "bool" | "number" | "enum" | "string";
+    type: "bool" | "number" | "enum" | "string" | "color" | "path" | "shortcut";
+    section?: string;
+    description?: string;
+    pathType?: "file" | "directory";
     default?: unknown;
     options?: unknown[];
     min?: number;
@@ -3099,6 +2812,8 @@ export interface PluginFileDescriptor {
     url: string;
     name: string;
     isDirectory: boolean;
+    isSymlink: boolean;
+    isRegularFile: boolean;
     size: number | null;
     modificationDate: string | null;
     isHidden: boolean;
@@ -3313,7 +3028,67 @@ export interface WatchOptions {
     debounceMs?: number;
     recursive?: boolean;
 }
+export type FileWatchLocation =
+    | { type: "local"; path: string }
+    | {
+        type: "remote";
+        providerId: string;
+        host?: string;
+        port?: number;
+        user?: string;
+        components: string[];
+        query?: Record<string, string>;
+    };
+export interface FileWatchOptions {
+    recursive?: boolean;
+    debounceMs?: number;
+    eventKinds?: Array<"create" | "delete" | "modify" | "rename">;
+}
+export interface FileWatchCapabilities {
+    mode: "native" | "poll" | "unsupported";
+    recursive: boolean;
+    minimumDebounceMs: number;
+    maximumDebounceMs: number;
+    pollIntervalMs?: number;
+}
+export type FileWatchErrorCode =
+    | "unsupported"
+    | "providerUnavailable"
+    | "invalidLocation"
+    | "permissionDenied"
+    | "notFound"
+    | "ioError"
+    | "sourceEnded"
+    | "limitReached"
+    | "deadlineExceeded"
+    | "cleanupBlocked"
+    | "sourceStopping"
+    | "invalidSnapshot";
+export type FileWatchEvent =
+    | { type: "created" | "deleted" | "modified"; location: FileWatchLocation }
+    | { type: "renamed"; old: FileWatchLocation; new: FileWatchLocation }
+    | {
+        type: "rescanRequired";
+        reason:
+            | "initialBaseline"
+            | "eventOverflow"
+            | "droppedEvents"
+            | "rootChanged"
+            | "ambiguousRename"
+            | "manual"
+            | "mutation";
+    }
+    | { type: "status"; state: "ready" | "degraded" | "stopped"; code?: FileWatchErrorCode };
+export interface FileWatchBatch {
+    subscriptionId: string;
+    root: FileWatchLocation;
+    revision: number;
+    source: "native" | "poll" | "operation" | "manual";
+    events: FileWatchEvent[];
+}
 export interface FileOpsAPI {
+    watchLocation(location: FileWatchLocation, options: FileWatchOptions, handler: (batch: FileWatchBatch) => void): Promise<string>;
+    getWatchCapabilities(location: FileWatchLocation): Promise<FileWatchCapabilities>;
     getSelectedFiles(): Promise<PluginFileDescriptor[]>;
     getActiveDirectory(): Promise<string>;
     getPaneDirectory(paneId: string): Promise<string>;
@@ -3538,78 +3313,275 @@ export interface ShellExecuteResult {
 export interface ShellAPI {
     execute(options: ShellExecuteOptions): Promise<ShellExecuteResult>;
 }
-export interface ClipItem {
-    id: string;
-    kind?: string;
-    content?: unknown;
-    capturedAt?: string;
-    isFavorite?: boolean;
-    tags?: string[];
-    [key: string]: unknown;
-}
-export interface ClipDestination {
-    id: string;
-    name?: string;
-    [key: string]: unknown;
-}
-export interface ClipboardContextBundle {
-    id: string;
-    name?: string;
-    clipIds?: string[];
-    [key: string]: unknown;
-}
 export interface ClipboardAPI {
     read(): Promise<string | null>;
+
     write(text: string): Promise<boolean>;
-    paste(clipId: string, destinationId: string): Promise<unknown>;
+
+    // ============================================================================
+    // fn-91 Wave 3b — Core Clipboard Port
+    // ============================================================================
+
+    readonly history: ClipboardHistoryAPI;
+
+    readonly bundles: ClipboardBundlesAPI;
+
+    readonly transforms: ClipboardTransformsAPI;
+
+    readonly rules: ClipboardRulesAPI;
+
+    readonly retentionPredicates: ClipboardRetentionPredicatesAPI;
+
+    readonly destinations: ClipboardDestinationsAPI;
+
+    readonly sources: ClipboardSourcesAPI;
+
+    paste(clipId: string, destinationId: string): Promise<void>;
+
     listDestinations(): Promise<ClipDestination[]>;
-    ingest(kind: string, content: unknown, metadata?: Record<string, unknown>): Promise<ClipItem>;
-    history: {
-        query(filter: unknown): Promise<ClipItem[]>;
-        get(id: string): Promise<ClipItem | null>;
-        subscribe(handler: (clip: ClipItem) => void): Promise<{
-            cancel(): Promise<void>;
-        }>;
-        delete(id: string): Promise<boolean>;
-        favorite(id: string, isFavorite: boolean): Promise<void>;
-        tag(id: string, tags: string[]): Promise<void>;
-    };
-    bundles: {
-        create(name: string): Promise<ClipboardContextBundle>;
-        update(bundle: ClipboardContextBundle): Promise<ClipboardContextBundle>;
-        addClip(bundleId: string, clipId: string, notes?: string): Promise<void>;
-        removeClip(bundleId: string, clipId: string): Promise<void>;
-        export(bundleId: string, format: string): Promise<unknown>;
-        list(): Promise<ClipboardContextBundle[]>;
-        get(bundleId: string): Promise<ClipboardContextBundle | null>;
-        delete(bundleId: string): Promise<void>;
-    };
-    transforms: {
-        register(definition: unknown, handler: (clip: ClipItem) => unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    rules: {
-        register(definition: unknown, handler: (clip: ClipItem) => unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    retentionPredicates: {
-        register(definition: unknown, predicate: (clip: ClipItem) => boolean | Promise<boolean>): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    sources: {
-        register(definition: unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
-    destinations: {
-        register(definition: unknown): Promise<{
-            cancel(): Promise<void>;
-        }>;
-    };
+
+    ingest(
+      kind: IngestClipKind,
+      content: ClipIngestContent,
+      metadata?: ClipIngestMetadata
+    ): Promise<ClipItem | null>;
 }
+
+// ----------------------------------------------------------------------------
+// Sub-namespaces
+// ----------------------------------------------------------------------------
+
+export interface ClipboardHistoryAPI {
+    query(filter: ClipFilter): Promise<ClipItem[]>;
+
+    get(id: string): Promise<ClipItem | null>;
+
+    subscribe(handler: (clip: ClipItem) => void): Promise<ClipboardSubscription>;
+
+    delete(id: string): Promise<boolean>;
+
+    favorite(id: string, isFavorite: boolean): Promise<void>;
+
+    tag(id: string, tags: string[]): Promise<void>;
+}
+
+export interface ClipboardBundlesAPI {
+    create(name: string): Promise<ContextBundle>;
+    update(bundle: ContextBundle): Promise<void>;
+    addClip(bundleId: string, clipId: string, notes?: string | null): Promise<void>;
+    removeClip(bundleId: string, clipId: string): Promise<void>;
+    export(bundleId: string, format: BundleExportFormat): Promise<string>;
+    list(): Promise<ContextBundle[]>;
+    get(bundleId: string): Promise<ContextBundle | null>;
+    delete(bundleId: string): Promise<void>;
+}
+
+export interface ClipboardTransformsAPI {
+    register(
+      definition: ClipTransformDefinition,
+      handler: (clip: ClipItem) => Promise<ClipItem | null> | ClipItem | null
+    ): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardRulesAPI {
+    register(
+      definition: ClipRuleDefinition,
+      handler: (clip: ClipItem) => Promise<RuleVerdict> | RuleVerdict
+    ): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardRetentionPredicatesAPI {
+    register(
+      definition: ClipRetentionPredicateDefinition,
+      predicate: (clipId: string) => Promise<boolean> | boolean
+    ): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardDestinationsAPI {
+    register(definition: ClipDestinationDefinition): Promise<ClipboardSubscription>;
+}
+
+export interface ClipboardSourcesAPI {
+    register(definition: ClipSourceDefinition): Promise<ClipboardSubscription>;
+}
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+export type ClipKind = "text" | "richText" | "image" | "file" | "url" | "code" | "custom";
+
+export type IngestClipKind = "text" | "richText" | "image" | "file";
+
+export type ClipKindFilter = "text" | "richText" | "image" | "file" | "url" | "code";
+
+export type RuleVerdict =
+    | "capture"
+    | "skipSilent"
+    | "skipWithToast"
+    | "transformAll"
+    | "requireConfirmation"
+    | { verdict: "capture" | "skipSilent" | "skipWithToast" | "transformAll" | "requireConfirmation" };
+
+export type BundleExportFormat = "markdown" | "json" | "xml" | "plainText";
+
+export type ClipDestinationRisk = "read" | "write" | "external" | "destructive";
+
+export type ClipDestinationApproval = "auto" | "user" | "dangerous";
+
+export type ClipSourceTriggerKind = "onDemand" | "continuous" | "event";
+
+export interface ClipboardSubscription {
+    cancel(): Promise<void>;
+}
+
+interface BlobRef {
+    id: string;
+    namespace: string;
+    mimeType: string;
+    byteCount: number;
+    sha256: string;
+    ownerPluginId: string;
+}
+
+export interface ClipMetadata {
+    sourceAppBundleId?: string;
+    sourceAppName?: string;
+    windowTitle?: string;
+    windowTitleConfidence: "none" | "guessed" | "confirmed";
+    gitRepo?: string;
+    gitBranch?: string;
+    gitConfidence: "none" | "guessed" | "confirmed";
+    detectedLanguage?: string;
+    tokenCountEstimate?: number;
+    urlInClip?: string;
+    filename?: string;
+    uti?: string;
+}
+
+export interface ClipItem {
+    id: string;
+    kind: ClipKind;
+    plainText?: string;
+    imageRef?: BlobRef;
+    fileRefs?: BlobRef[];
+    richTextRef?: BlobRef;
+    metadata: ClipMetadata;
+    tags: string[];
+    favorite: boolean;
+    capturedAt: number;
+    lastSeenAt: number;
+    contentHash: string;
+    customPluginId?: string;
+    customTypeId?: string;
+}
+
+export interface ContextBundle {
+    id: string;
+    name: string;
+    clipIds: string[];
+    notes: Record<string, string>;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export interface ClipFilter {
+    text?: string;
+    kinds?: ClipKindFilter[];
+    dateRange?: { start: number; end: number };
+    tags?: string[];
+    sourceAppBundleId?: string;
+    favorite?: boolean;
+    limit?: number;
+}
+
+export interface ClipDestination {
+    id: string;
+    displayName: string;
+    icon?: string;
+    supports: ClipKindFilter[];
+    risk?: ClipDestinationRisk;
+    approval?: ClipDestinationApproval;
+}
+
+export interface ClipTransformDefinition {
+    id: string;
+    displayName: string;
+    matches?: ClipKindFilter[];
+    priority: number;
+}
+
+export interface ClipRuleDefinition {
+    id: string;
+    displayName?: string;
+    priority: number;
+}
+
+export interface ClipRetentionPredicateDefinition {
+    id: string;
+    displayName?: string;
+}
+
+export interface ClipDestinationDefinition {
+    id: string;
+    displayName: string;
+    icon?: string;
+    supports?: ClipKindFilter[];
+    risk?: ClipDestinationRisk;
+    approval?: ClipDestinationApproval;
+}
+
+export interface ClipSourceDefinition {
+    id: string;
+    displayName: string;
+    trigger: ClipSourceTriggerKind;
+    permissionScope: string;
+}
+
+export type ClipIngestContent =
+    | string                 /* kind: "text" */
+    | RichTextIngestContent  /* kind: "richText" */
+    | ImageIngestContent     /* kind: "image" */
+    | FileIngestContent      /* kind: "file" */;
+
+export interface RichTextIngestContent {
+    plainText: string;
+    rtf: string;
+}
+
+export interface ImageIngestContent {
+    dataBase64: string;
+    mimeType: string;
+}
+
+export interface FileIngestContent {
+    dataBase64: string;
+    filename: string;
+    uti: string;
+}
+
+export interface ClipIngestMetadata {
+    sourceApp?: string;
+    windowTitle?: string;
+    gitRepoPath?: string;
+    language?: string;
+    filename?: string;
+    uti?: string;
+}
+
+export type ClipboardEventTopic =
+    | "clipboard.clip.captured"
+    | "clipboard.clip.transformed"
+    | "clipboard.clip.persisted"
+    | "clipboard.clip.deleted"
+    | "clipboard.clip.pasted"
+    | "clipboard.history.cleared"
+    | "clipboard.bundle.created"
+    | "clipboard.bundle.updated"
+    | "clipboard.bundle.exported";
+
+// ============================================================================
+// ============================================================================
 export interface NetworkFetchOptions {
     method?: string;
     headers?: Record<string, string>;
@@ -3975,20 +3947,168 @@ export interface StoreAPI {
     export(namespace: string): Promise<string>;
     importData(namespace: string, data: string): Promise<void>;
 }
+export type CredentialKindDescriptor =
+  | { type: "apiKey"; params: { service: string } }
+  | { type: "tokenPair"; params: { service: string } }
+  | { type: "bearerToken"; params: { service: string } }
+  | { type: "oauthToken"; params: { service: string; scope: string[] } }
+  | { type: "basicAuth"; params: { service: string } }
+  | { type: "certKey"; params: { label: string } }
+  | { type: "sshKey"; params: { host: string } }
+  | { type: "signedJWT"; params: { service: string } }
+  | { type: "custom"; params: { pluginId: string; typeId: string } };
+
+export type CredentialSource =
+  | { type: "keychain" }
+  | { type: "bridge"; bridgeId: string; lookup?: Record<string, string> }
+  | { type: "manual" };
+
+export type CredentialSourceDescriptor = CredentialSource | {
+  type: "bridge";
+  params: { bridgeId: string; lookup?: Record<string, string> };
+};
+
 export interface CredentialRef {
-    refId: string;
-    kind?: string;
-    label?: string;
+  id: string;
+  kind: CredentialKindDescriptor;
+  label: string;
+  ownerPluginId: string;
+  createdAt: string;
+  expiresAt?: string;
+  rotatorId?: string;
+  source: CredentialSource;
 }
+
+export type VaultStoreInput =
+  | { type: "string"; value: string }
+  | { type: "tokenPair"; accessToken: string; refreshToken?: string }
+  | { type: "basicAuth"; username: string; password: string }
+  | { type: "data"; base64: string };
+
+export type VaultTemplateSecretField =
+  | "string"
+  | "accessToken"
+  | "refreshToken"
+  | "username"
+  | "password";
+
+export interface VaultTemplateLiteralNode {
+  type: "literal";
+  value: AnyJSONValue;
+}
+
+export interface VaultTemplateSecretNode {
+  type: "secret";
+  handleId: string;
+  field: VaultTemplateSecretField;
+}
+
+export interface VaultTemplateObjectNode {
+  type: "object";
+  fields: Array<{ name: string; value: VaultTemplateJSONNode }>;
+}
+
+export interface VaultTemplateArrayNode {
+  type: "array";
+  items: VaultTemplateJSONNode[];
+}
+
+export type VaultTemplateJSONNode =
+  | VaultTemplateLiteralNode
+  | VaultTemplateSecretNode
+  | VaultTemplateObjectNode
+  | VaultTemplateArrayNode;
+
+export type VaultTemplateTextNode =
+  | { type: "literal"; value: string }
+  | VaultTemplateSecretNode;
+
+export type VaultBodyTemplate =
+  | { encoding: "json"; value: VaultTemplateJSONNode }
+  | { encoding: "form"; fields: Array<{ name: string; value: VaultTemplateTextNode }> };
+
+export type VaultPathTemplateSegment =
+  | { type: "literal"; value: string }
+  | VaultTemplateSecretNode;
+
+export interface VaultPathTemplate {
+  segments: VaultPathTemplateSegment[];
+  trailingSlash?: boolean;
+}
+
+export interface VaultRequestDescriptor {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  bodyBase64?: string;
+  bodyTemplate?: VaultBodyTemplate;
+  pathTemplate?: VaultPathTemplate;
+  headerName?: string;
+  queryParameterName?: string;
+  scheme: "bearer" | "basic" | "apiKey" | "raw" | "none";
+}
+
+export interface VaultStorePolicy {
+  allowedHTTPSOrigin: string;
+}
+
+export interface VaultSetupRequest {
+  service: string;
+  keyName: string;
+  origin: string;
+}
+
+export type VaultSetupStatus = "saved" | "existing" | "cancelled" | "expired" | "denied" | "unavailable" | "busy" | "failed" | "indeterminate";
+
+export type VaultSetupResult =
+  | { status: "saved"; keyRef: string }
+  | { status: "existing"; keyRef: string }
+  | { status: Exclude<VaultSetupStatus, "saved" | "existing">; keyRef?: never };
+
 export interface VaultAPI {
-    store(kind: string, label: string, material: AnyJSONValue): Promise<CredentialRef>;
-    find(kind?: string, label?: string, source?: string): Promise<CredentialRef[]>;
-    use<T>(refId: string, purpose: string, body: (handle: unknown) => T | Promise<T>): Promise<T>;
-    buildRequest(handleId: string, descriptor: AnyJSONValue): Promise<string>;
-    injectHeader(handleId: string, requestId: string, headerName: string, scheme: string): Promise<string>;
-    rotate(refId: string): Promise<void>;
-    revoke(refId: string): Promise<void>;
+  requestSetup(request: VaultSetupRequest): Promise<VaultSetupResult>;
+  store(
+    kind: CredentialKindDescriptor,
+    label: string,
+    material: VaultStoreInput,
+    policy?: VaultStorePolicy
+  ): Promise<CredentialRef>;
+
+  find(
+    kind?: CredentialKindDescriptor | null,
+    label?: string | null,
+    source?: CredentialSourceDescriptor | null
+  ): Promise<CredentialRef[]>;
+
+  use<T>(
+    refId: string,
+    purpose: string,
+    body: (handleId: string) => T | Promise<T>
+  ): Promise<T>;
+
+  buildRequest(
+    handleId: string,
+    descriptor: VaultRequestDescriptor
+  ): Promise<string>;
+
+  injectHeader(
+    handleId: string,
+    requestId: string,
+    headerName: string,
+    scheme: "bearer" | "basic" | "apiKey" | "raw"
+  ): Promise<string>;
+
+  rotate(refId: string): Promise<true>;
+
+  revoke(refId: string): Promise<true>;
 }
+
+// ============================================================================
+// ============================================================================
+
+export type VaultNamespace = VaultAPI;
+
 export interface ActionDefinition {
     id: string;
     title?: string;
@@ -4033,11 +4153,15 @@ export interface SchedulerRunResult {
     firedAt?: string;
     [key: string]: AnyJSONValue | undefined;
 }
+export interface SchedulerJobSummary { jobId: string; name: string; enabled: boolean; nextFire: string | null; }
+export interface SchedulerJobPage { jobs: SchedulerJobSummary[]; nextCursor: string | null; }
 export interface SchedulerAPI {
     scheduleJob(spec: AnyJSONValue): Promise<{
         token: string;
         jobId: string;
     }>;
+    listJobs(limit?: number, cursor?: string): Promise<SchedulerJobPage>;
+    acquire(jobId: string): Promise<{ token: string; jobId: string }>;
     cancel(token: string): Promise<void>;
     pause(token: string): Promise<void>;
     resume(token: string): Promise<void>;
