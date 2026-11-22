@@ -161,7 +161,7 @@ The leading `;` on the globalThis assignments prevents ASI hazards. **Use
 | Notify the user (routable) | `ctx.notifications.emit()` | User rules pick the channel — never the emitter. |
 | Toast / HUD / alert (always local) | `ctx.feedback.toast()` / `.hud()` / `.alert()` | `notify()` auto-routes by focus state. |
 | Durable, queryable storage | `ctx.store` | Document + KV namespaces; prefer over `cache`/`storage` for real data. |
-| Secrets | Host MCP setup → `ctx.vault` | Builder API keys: deploy first, discover `appos_setup_credential`; native masked entry only, then opaque refs + `buildRequest`/`network.executeRequest` (see reference). |
+| Secrets | `ctx.vault.requestSetup()` → `ctx.vault` | Installed plugins use the native masked WebPanel setup before an await, then opaque refs + `buildRequest`/`network.executeRequest`; Builder agents may separately use the host MCP setup route. |
 | Persistent small state (queue, prefs) | `ctx.cache.set(key, value, { persist: true })` | `cache.get()` returns deserialized values — do NOT `JSON.parse`. |
 | Run a CLI with streaming output | `ctx.ui.pipeShellToWebPanel(panelId, shellOpts)` | **On `ctx.ui`, NOT `ctx.shell`.** 120s hard cap — resume-loop long jobs. |
 | File-aware filters (smart folders) | `ctx.smartFolders.registerFilterType()` | Synchronous `evaluate` closure; rebuild lookups on state change. |

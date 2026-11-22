@@ -16,15 +16,11 @@ For working examples read `patterns.md` in this directory and the flagship
 `appos-plugin-ytdlp` (https://github.com/appos/appos-plugin-ytdlp — public;
 prefer a local clone). Canonical developer docs: https://docs.appos.space.
 
-> **Stale-README warning:** the README packed inside the published
-> `@appos.space/plugin-types@3.0.0` tarball predates the 3.0.0 surface (old
-> counts, old spellings). npm tarballs are immutable, so it will stay wrong
-> for the whole 3.0.0 line. Trust the `dist/*.d.ts` declarations (mirrored
-> here) and this reference, never the package README.
+> Trust the mirrored `dist/*.d.ts` declarations and this reference over the
+> stale README bundled in the immutable 3.0.0 npm tarball.
 
-Host version: check `/Applications/AppOS.app/Contents/Info.plist` →
-`CFBundleShortVersionString` (currently `1.0.0`). `minHostVersion` in
-`plugin.json` compares against THAT, never against the SDK version.
+`minHostVersion` compares against the host app's
+`CFBundleShortVersionString`, never the SDK version.
 
 ## The PluginContext
 
@@ -67,30 +63,11 @@ The surface splits into two waves:
 
 ### Original host namespaces
 
-| Namespace | Interface | Purpose | Permissions required |
-|---|---|---|---|
-| `ctx.commands` | `CommandsAPI` | Register commands for palette + shortcuts | (none) |
-| `ctx.fileOps` | `FileOpsAPI` | Read/write/watch filesystem, active dir, move/copy/delete | `filesystem.read`, `filesystem.write`, `filesystem.watch` |
-| `ctx.ui` | `UIAPI` | Panels (`registerPanel`, `registerWebPanel`, `registerActivityView`), status bar, context menus, sheets, `postToWebPanel`, `onWebPanelMessage`, `pipeShellToWebPanel`, pane tabs | `ui.*` (e.g. `ui.sidebar`, `ui.webPanel`) |
-| `ctx.storage` | `StorageAPI` | Legacy synchronous KV (plaintext + keychain). For durable document/KV storage use `ctx.store` | `keychain.plugin` for secure entries |
-| `ctx.settings` | `SettingsAPI` | Read/watch user-configurable settings from the manifest | (none) |
-| `ctx.extensionPoints` | `ExtensionPointsAPI` | Declare/contribute extension points between plugins | `interPlugin.declare`, `interPlugin.contribute` |
-| `ctx.dataContracts` | `DataContractsAPI` | Expose queryable data to other plugins | `interPlugin.declare`, `interPlugin.query` |
-| `ctx.interPluginEvents` | `InterPluginEventsAPI` | Legacy pub/sub between plugins (permanent alias of the typed event bus) | `interPlugin.declare`, `interPlugin.emit` |
-| `ctx.smartFolders` | `SmartFoldersAPI` | Custom filter types for smart folders | `filesystem.read` |
-| `ctx.preview` | `PreviewAPI` | File preview registry queries | `filesystem.read` |
-| `ctx.events` | `EventsAPI` | Host events (`menubar.clicked`, `app.willQuit`, navigation) + typed event-bus topics (`declareTopic`, `emitTopic`, `subscribeTopic`, `replay`) | per-event; topics need `events.*` scopes |
-| `ctx.network` | `NetworkAPI` | HTTP fetch and file download | `network.outbound` / `network.unrestricted` |
-| `ctx.shell` | `ShellAPI` | Execute allowlisted shell commands (streaming via `onData`) | `shell.execute` |
-| `ctx.clipboard` | `ClipboardAPI` | System clipboard + the fn-91 history/bundles engine (see below) | `clipboard.read`, `clipboard.write`, `clipboard.history.*`, `clipboard.bundles` |
-| `ctx.shortcuts` | `ShortcutsAPI` | Keyboard shortcuts bound to registered commands | `ui.shortcuts` |
-| `ctx.themes` | `ThemesAPI` | Register/manage color themes | `ui.themes` |
-| `ctx.workspaces` | `WorkspacesAPI` | Register/apply dual-pane workspace templates | `workspaces` |
-| `ctx.cache` | `CacheAPI` | Memory+SQLite cache with TTL | `cache` |
-| `ctx.feedback` | `FeedbackAPI` | Toasts, HUD, alert, adaptive notify | `feedback`, `feedback.confirm` |
-| `ctx.oauth` | `OAuthAPI` | OAuth 2.0 + PKCE | `oauth`, `oauth.<provider>` |
-| `ctx.menubar` | `MenubarAPI` | NSStatusItem management (`register`, `setBadge`, `setContent`) | `menubar` |
-| `ctx.lifecycle` | `LifecycleAPI` | Dependency status: `getDependencyStatus()`, `recheckDependencies()`, `onDependencyStatusChanged()` — all host-wired and safe to call | (none) |
+The original host namespaces cover commands, file operations and watches, UI,
+settings, storage, events, network, shell, clipboard, shortcuts, themes,
+workspaces, cache, feedback, OAuth, menubar, and lifecycle. Their complete
+signatures and permission annotations live in the mirrored `plugin-api/*.d.ts`
+modules below. Use those declarations as the contract when generating code.
 
 ### Core-plugin namespaces
 
@@ -277,21 +254,30 @@ await ctx.store.setKV('myplugin:library', 'lastSync', new Date().toISOString());
 QUIRK: the import method is `importData(namespace, data)` — `import` is a
 reserved word. `export(namespace)` returns base64 JSONL.
 
-#### `ctx.vault` — Builder API keys
+#### `ctx.vault` — native credential setup and request templates
 
-Build key-free; end normally. Host validation may offer Deploy despite retained
-failed-tool warnings; pending/in-progress/unknown block. Never promise visible
-actions or install/task success. Deploy/associate successfully first; Open App
-if offered afterward. `deploy_required`: no held tool/install/continuation; setup next turn.
+Build key-free. An installed plugin may call
+`ctx.vault.requestSetup({ service, keyName, origin })` directly from its trusted
+native WebPanel callback. The host validates exact pathless HTTPS origin,
+declared network scope, and `vault.store`/`vault.read`/`vault.list` grants,
+then presents a native masked entry or saved-key picker. The plugin receives
+only `{ status: "saved" | "existing", keyRef }` or a sanitized terminal status
+(`cancelled`, `expired`, `denied`, `unavailable`, `busy`, `failed`, or
+`indeterminate`). Never collect raw keys in chat, plugin forms, JavaScript,
+source, `.env`, shell, clipboard, or logs. A missing or delayed native call
+fails visibly and does not fall back to raw material.
 
-Approve `vault.store`, `vault.read`, `vault.list`, `network.outbound` +
-`networkDomains` (or approved `network.unrestricted`). Discover MCP
-`appos_setup_credential(service,keyName,origin)` (rotating owner/generation prefix,
-not ctx API). Metadata only: pathless exact HTTPS origin, optional port, no
-trailing slash/query/fragment/userinfo. Host admits/displays it; URL opens native
-masked entry. User enters key there only: no chat/forms/JS/UI/source/`.env`/
-shell/clipboard/logs. Status + opaque `keyRef` only for saved/existing. Missing/
-denied capability fails visibly; no raw fallback. Refs are non-secret metadata.
+The returned opaque ref is consumed through `ctx.vault.use` and
+`ctx.vault.buildRequest`. Header auth uses `scheme: "bearer"` or
+`scheme: "apiKey"` with `headerName`; query auth uses `scheme: "apiKey"` with
+`queryParameterName`. Body and path templates use typed secret nodes so the
+secret never enters plugin memory. Unsupported template shapes are rejected,
+and redirects cannot widen the signed origin policy.
+
+Builder setup remains a separate route. A Builder should discover the MCP
+`appos_setup_credential(service,keyName,origin)` tool after deploy and then
+open the installed plugin's native setup UI. The MCP tool is not a
+`ctx.vault` API and must not be presented as one.
 
 Runtime: consume returned ref; narrow the SDK’s unknown handle:
 
