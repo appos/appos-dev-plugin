@@ -104,3 +104,10 @@ Then verify:
 - Do NOT set `minHostVersion` to anything other than `"1.0.0"` without a documented reason
 - Do NOT add inline `<script>`/`<style>`/`on*=` to WebView HTML examples (CSP blocks them)
 - Do NOT recommend `ctx.shell.pipeShellToWebPanel` — that's stale documentation; the correct path is `ctx.ui.pipeShellToWebPanel`
+
+<!-- BEGIN APPOS AGENT COORDINATION -->
+For AppOS cross-repository development, read /Users/d/Documents/GitHub/AppOS/appos-dev-plugin/AGENT_COORDINATION.md and the shared policy at /Users/d/infra/agent-mail/templates/AGENTS.coordination.md.
+This supplements the existing instructions and does not grant publication or merge approval.
+<!-- END APPOS AGENT COORDINATION -->
+
+During an active AppOS coordination session, follow the [Agent Mail inbox watch setup](docs/AGENT-MAIL-WATCH-SETUP.md) at startup and throughout the work. The session owner for RedHarbor runs and re-arms the watch.
