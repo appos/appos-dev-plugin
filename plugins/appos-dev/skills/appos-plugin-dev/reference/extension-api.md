@@ -260,15 +260,18 @@ Build key-free. The Alpha host can expose native setup through
 `ctx.vault.requestSetup({ service, keyName, origin })`. Published SDK 3.0.2
 has no declaration for that host extension. Detect it during an
 `onWebPanelMessage` callback for the setup control and invoke it before the
-first `await` to retain the host's trusted origin. Deliver completion through
-a separate panel message. Use the configured provider's exact pathless HTTPS
-origin. Native setup requires network access to that origin and approved
-`vault.store`, `vault.read`, and `vault.list` grants. The host presents masked
+first `await` to retain the host's trusted origin. Add this branch to the
+panel's existing dispatcher. The host keeps one handler per panel ID and
+replaces it on re-registration. Keep the existing routing for other messages.
+Deliver completion through a separate panel message. Use the configured
+provider's exact pathless HTTPS origin. Native setup requires network access
+to that origin and approved `vault.store`, `vault.read`, and `vault.list`
+grants. The host presents masked
 entry or a saved-key picker. Keep the returned opaque reference inside the
 plugin. Panel messages and logs carry status alone.
 
 ```ts
-import type { PluginContext } from '@appos.space/plugin-types';
+import type { PluginContext, WebPanelMessage } from '@appos.space/plugin-types';
 
 type Vault = PluginContext['vault'];
 type VaultWithSetup = Vault & {
@@ -279,41 +282,46 @@ function hasSetup(vault: Vault): vault is VaultWithSetup {
     return 'requestSetup' in vault && typeof vault.requestSetup === 'function';
 }
 
-function registerCredentialSetup(
+async function credentialSetupStatus(
+    ctx: PluginContext, keepRef: (keyRef: string) => void | Promise<void>,
+): Promise<'ready' | 'unavailable' | 'incomplete'> {
+    try {
+        const vault = ctx.vault;
+        if (!hasSetup(vault)) return 'unavailable';
+        const result = await vault.requestSetup({
+            service: 'example', keyName: 'apiKey', origin: 'https://api.example.invalid',
+        });
+        if (result && typeof result === 'object' && 'status' in result &&
+            (result.status === 'saved' || result.status === 'existing') &&
+            'keyRef' in result && typeof result.keyRef === 'string' && result.keyRef.trim()) {
+            await keepRef(result.keyRef);
+            return 'ready';
+        }
+    } catch {
+        return 'incomplete';
+    }
+    return 'incomplete';
+}
+
+// Call directly from the panel's existing onWebPanelMessage handler.
+function dispatchPanelMessage(
     ctx: PluginContext,
     panelId: string,
+    message: WebPanelMessage,
     keepRef: (keyRef: string) => void | Promise<void>,
+    handleOtherMessage: (message: WebPanelMessage) => void,
 ) {
-    return ctx.ui.onWebPanelMessage(panelId, ({ data, instanceId }) => {
-        if (!data || typeof data !== 'object' || !('type' in data) || data.type !== 'setupCredential') return;
-        const report = (status: 'ready' | 'unavailable' | 'incomplete') => {
-            ctx.ui.postToWebPanel(panelId, { type: 'credentialSetupStatus', status }, { instanceId });
-        };
-        const vault = ctx.vault;
-        if (!hasSetup(vault)) {
-            report('unavailable');
-            return;
-        }
-
-        async function finishSetup(nativeVault: VaultWithSetup) {
-            try {
-                const result = await nativeVault.requestSetup({
-                    service: 'example', keyName: 'apiKey', origin: 'https://api.example.invalid',
-                });
-                if (result && typeof result === 'object' && 'status' in result &&
-                    (result.status === 'saved' || result.status === 'existing') &&
-                    'keyRef' in result && typeof result.keyRef === 'string' && result.keyRef.trim()) {
-                    await keepRef(result.keyRef);
-                    return 'ready';
-                }
-            } catch {
-                return 'incomplete';
-            }
-            return 'incomplete';
-        }
-
-        void finishSetup(vault).then(report);
-    });
+    const { data, instanceId } = message;
+    if (!data || typeof data !== 'object' || !('type' in data) || data.type !== 'setupCredential') {
+        handleOtherMessage(message);
+        return;
+    }
+    // Start native setup in this callback before yielding to the event loop.
+    void credentialSetupStatus(ctx, keepRef)
+        .then(status => ctx.ui.postToWebPanel(
+            panelId, { type: 'credentialSetupStatus', status }, { instanceId },
+        ))
+        .catch(() => console.warn('Could not report credential setup status.'));
 }
 ```
 

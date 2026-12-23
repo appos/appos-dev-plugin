@@ -98,9 +98,18 @@ declare -a EXPECTED_ARTIFACTS=(
     "plugin-factory-context.md"
 )
 
+contains() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do
+        [ "$item" = "$needle" ] && return 0
+    done
+    return 1
+}
+
 validate_factory_snapshot() (
     local snapshot="$SKILL_DIR/$FACTORY_DIR"
-    local dir rel
+    local dir rel entry
     for dir in "$REPO_ROOT" plugins plugins/appos-dev plugins/appos-dev/skills \
         "$SKILL_DIR" "$snapshot" "$SKILL_DIR/$FACTORY_DECLARATION_DIR"; do
         if [[ -L "$dir" || ! -d "$dir" ]]; then
@@ -128,27 +137,33 @@ process.stdout.write(lines.filter(line => !/^\s*(?:\/\/|$)/.test(line)).join("\n
         return 1
     fi
 
-    # Every required path was present. Count hidden entries too.
-    shopt -s dotglob
-    local -a prose=("$snapshot"/*) declarations=("$SKILL_DIR/$FACTORY_DECLARATION_DIR"/*)
-    if (( ${#prose[@]} + ${#declarations[@]} != ${#EXPECTED_SOURCES[@]} + 1 )); then
-        printf 'DRIFT: unexpected entry in Factory snapshot: %s\n' "$snapshot" >&2
+    # Compare actual names, including hidden entries. Case-insensitive lookups
+    # can find every expected path even when a name's capitalization has drifted.
+    shopt -s dotglob nullglob
+    if ! contains "$snapshot" "$SKILL_DIR"/*; then
+        printf 'DRIFT: Factory snapshot directory must have the exact name %q\n' "$FACTORY_DIR" >&2
         return 1
     fi
+    local -a entries=("$snapshot"/* "$SKILL_DIR/$FACTORY_DECLARATION_DIR"/*)
+    if (( ${#entries[@]} != ${#EXPECTED_SOURCES[@]} + 1 )); then
+        printf 'DRIFT: unexpected entry in Factory snapshot: %q\n' "$snapshot" >&2
+        return 1
+    fi
+    for entry in "${entries[@]}"; do
+        rel="${entry#"$SKILL_DIR/"}"
+        if ! contains "$rel" "${EXPECTED_SOURCES[@]}" "$FACTORY_DECLARATION_DIR"; then
+            printf 'DRIFT: unexpected entry in Factory snapshot: %q\n' "$entry" >&2
+            return 1
+        fi
+    done
 )
 validate_factory_snapshot || exit 1
 
-contains() {
-    local needle="$1" item
-    shift
-    for item in "$@"; do
-        [[ "$item" == "$needle" ]] && return 0
-    done
-    return 1
-}
-
 recovery() {
-    echo "Restore the original bytes in an isolated worktree. From AppOS-Desktop commit 9c24fa200704c2cd4f8aa95b4b60d5217819491d run:" >&2
+    echo "Restore the original bytes in an isolated worktree." >&2
+    echo "First run scripts/check-compiled-freshness.sh in Dev Plugin to verify exact Factory input names." >&2
+    echo "On case-insensitive volumes the pinned Desktop companion can miss case-only renames." >&2
+    echo "After the Dev check passes, run this from AppOS-Desktop commit 9c24fa200704c2cd4f8aa95b4b60d5217819491d:" >&2
     echo "  scripts/compile-factory-context.sh --dev-plugin-path <physical-path> --check" >&2
 }
 
