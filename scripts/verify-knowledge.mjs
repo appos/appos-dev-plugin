@@ -30,6 +30,8 @@
  *      sources. They are validated by the fn-165.4 freshness manifests +
  *      byte comparisons, NOT by this script (scanning them would deadlock
  *      fn-165.2/.3 gate-green against fn-165.4's regeneration ordering).
+ *      The three frozen Factory Markdown inputs named in SCAN_MATRIX are
+ *      also excluded. Their live counterparts remain in tier (a).
  *
  * ── Fence conventions ──────────────────────────────────────────────────────
  *  - Both CommonMark fence forms are recognized: backtick (```) AND tilde
@@ -214,7 +216,12 @@ const SCAN_MATRIX = {
     ".claude-plugin",
   ],
   migrationGuide: "plugins/appos-dev/skills/appos-plugin-dev/reference/migration-2.x-to-3.0.md",
-  excluded: ["plugins/appos-dev/compiled"],
+  excludedDirectories: ["plugins/appos-dev/compiled"],
+  excludedFiles: [
+    "plugins/appos-dev/skills/appos-plugin-dev/factory-inputs/guide.md",
+    "plugins/appos-dev/skills/appos-plugin-dev/factory-inputs/extension-api.md",
+    "plugins/appos-dev/skills/appos-plugin-dev/factory-inputs/patterns.md",
+  ],
 };
 
 /** Stale pre-3.0 identifiers/markers. `re` matched per line of tier-(a) text. */
@@ -542,7 +549,9 @@ function walk(dir) {
 }
 
 const rel = (p) => path.relative(REPO_ROOT, p);
-const isExcluded = (relPath) => SCAN_MATRIX.excluded.some((ex) => relPath === ex || relPath.startsWith(ex + "/"));
+const isExcluded = (relPath) =>
+  SCAN_MATRIX.excludedFiles.includes(relPath) ||
+  SCAN_MATRIX.excludedDirectories.some((dir) => relPath === dir || relPath.startsWith(dir + "/"));
 const migrationRel = SCAN_MATRIX.migrationGuide;
 const isMirrorDts = (relPath) => relPath.startsWith(MIRROR_DIR + "/") && relPath.endsWith(".d.ts");
 

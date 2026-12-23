@@ -30,13 +30,8 @@
 # Beyond per-entry hashes, the manifest's key SETS must exactly equal the
 # compile-input sets the generator enumerates (a dropped entry would
 # otherwise silently exempt that file from the gate forever):
-#   sources   == SKILL.md + reference/extension-api.md + reference/patterns.md
-#                + reference/plugin-api/index.d.ts + one entry per barrel
-#                module ('export * from "./<name>";' line) of index.d.ts —
-#                derived here from THIS repo's index.d.ts exactly the way
-#                compile-factory-context.sh enumerates its inputs. Desktop-
-#                owned files (cli-chat-system-prompt.md) are deliberately NOT
-#                sources in this manifest — they appear under artifacts only.
+#   sources   == the twelve frozen Factory files under factory-inputs/.
+#                These are the physical paths recorded by the Desktop generator.
 #   artifacts == exactly { cli-chat-system-prompt.md,
 #                plugin-factory-context.md } (the fixed pair the generator
 #                writes).
@@ -45,8 +40,7 @@
 # The manifest and every file in compiled/ are written by the AppOS-Desktop
 # repo's scripts/compile-factory-context.sh (ownership: the factory context
 # flows dev-plugin -> Desktop; cli-chat-system-prompt.md flows Desktop ->
-# dev-plugin). To fix a failure, re-run that script from an AppOS-Desktop
-# checkout and commit the refreshed compiled/ + manifest here.
+# dev-plugin). Keep the paired bytes fixed for Alpha. See recovery below.
 #
 # Usage:
 #   scripts/check-compiled-freshness.sh
@@ -58,15 +52,109 @@
 
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Check the invocation path before cd can hide a checkout alias or its parent.
+require_physical_script_path() {
+    local path="$1" prefix=""
+    [[ "$path" == /* ]] || path="$PWD/$path"
+    path="${path#/}"
+    while [[ -n "$path" ]]; do
+        prefix="$prefix/${path%%/*}"
+        if [[ -L "$prefix" ]]; then
+            printf 'DRIFT: symbolic link in freshness checker path: %s\n' "$prefix" >&2
+            return 1
+        fi
+        [[ "$path" == */* ]] || break
+        path="${path#*/}"
+    done
+}
+
+require_physical_script_path "${BASH_SOURCE[0]}" || exit 1
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 2
 cd "$REPO_ROOT" || exit 2
 
 COMPILED_DIR="plugins/appos-dev/compiled"
 SKILL_DIR="plugins/appos-dev/skills/appos-plugin-dev"
 MANIFEST="$COMPILED_DIR/manifest.json"
 
+if ! command -v node >/dev/null 2>&1; then
+    echo "error: node not available — required to validate Factory inputs and $MANIFEST" >&2
+    exit 2
+fi
+
+FACTORY_DIR="factory-inputs"
+FACTORY_DECLARATION_DIR="$FACTORY_DIR/plugin-api"
+declare -a FACTORY_MODULES=(core views namespaces namespaces-core-plugins permissions colors fonts icons)
+declare -a EXPECTED_SOURCES=(
+    "$FACTORY_DIR/guide.md"
+    "$FACTORY_DIR/extension-api.md"
+    "$FACTORY_DIR/patterns.md"
+    "$FACTORY_DECLARATION_DIR/index.d.ts"
+)
+for name in "${FACTORY_MODULES[@]}"; do
+    EXPECTED_SOURCES+=("$FACTORY_DECLARATION_DIR/$name.d.ts")
+done
+declare -a EXPECTED_ARTIFACTS=(
+    "cli-chat-system-prompt.md"
+    "plugin-factory-context.md"
+)
+
+validate_factory_snapshot() (
+    local snapshot="$SKILL_DIR/$FACTORY_DIR"
+    local dir rel
+    for dir in "$REPO_ROOT" plugins plugins/appos-dev plugins/appos-dev/skills \
+        "$SKILL_DIR" "$snapshot" "$SKILL_DIR/$FACTORY_DECLARATION_DIR"; do
+        if [[ -L "$dir" || ! -d "$dir" ]]; then
+            printf 'DRIFT: invalid Factory input directory: %s\n' "$dir" >&2
+            return 1
+        fi
+    done
+    for rel in "${EXPECTED_SOURCES[@]}"; do
+        if [[ -L "$SKILL_DIR/$rel" || ! -f "$SKILL_DIR/$rel" ]]; then
+            printf 'DRIFT: invalid Factory input file: %s\n' "$SKILL_DIR/$rel" >&2
+            return 1
+        fi
+    done
+
+    local barrel="$SKILL_DIR/$FACTORY_DECLARATION_DIR/index.d.ts"
+    local exports
+    # Like the Desktop generator, validate the whole barrel after comments.
+    exports="$(node -e '
+const source = require("node:fs").readFileSync(process.argv[1], "utf8");
+const lines = source.replace(/\/\*[\s\S]*?\*\//g, "").split("\n");
+process.stdout.write(lines.filter(line => !/^\s*(?:\/\/|$)/.test(line)).join("\n"));
+' "$barrel")" || return 1
+    if [[ "$exports" != "$(printf 'export * from "./%s";\n' "${FACTORY_MODULES[@]}")" ]]; then
+        printf 'DRIFT: unexpected Factory barrel exports or order in %s\n' "$barrel" >&2
+        return 1
+    fi
+
+    # Every required path was present. Count hidden entries too.
+    shopt -s dotglob
+    local -a prose=("$snapshot"/*) declarations=("$SKILL_DIR/$FACTORY_DECLARATION_DIR"/*)
+    if (( ${#prose[@]} + ${#declarations[@]} != ${#EXPECTED_SOURCES[@]} + 1 )); then
+        printf 'DRIFT: unexpected entry in Factory snapshot: %s\n' "$snapshot" >&2
+        return 1
+    fi
+)
+validate_factory_snapshot || exit 1
+
+contains() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do
+        [[ "$item" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
+recovery() {
+    echo "Restore the original bytes in an isolated worktree. From AppOS-Desktop commit 9c24fa200704c2cd4f8aa95b4b60d5217819491d run:" >&2
+    echo "  scripts/compile-factory-context.sh --dev-plugin-path <physical-path> --check" >&2
+}
+
 if [[ ! -f "$MANIFEST" ]]; then
-    echo "error: $MANIFEST not found — run AppOS-Desktop's scripts/compile-factory-context.sh" >&2
+    echo "error: $MANIFEST not found" >&2
+    recovery
     exit 2
 fi
 
@@ -77,12 +165,7 @@ fi
 # outright, and duplicate section keys resolve last-wins here exactly as they
 # do for every other JSON consumer (a shadowed-empty section then trips the
 # zero-count check below instead of passing on raw-line matches from the
-# shadowed occurrence). node is guaranteed in CI (setup-node + npm ci in
-# verify.yml) and on dev machines; jq is not.
-if ! command -v node >/dev/null 2>&1; then
-    echo "error: node not available — required to parse $MANIFEST" >&2
-    exit 2
-fi
+# shadowed occurrence).
 # node exit codes: 0 = entries on stdout; 1 = not parseable JSON;
 # 3 = parseable but not the expected shape. Anything else = node blew up.
 # All validation happens before any output, so on failure the captured
@@ -113,8 +196,8 @@ for (const section of ["artifacts", "sources"]) {
         process.exit(3);
     }
     for (const [rel, hash] of Object.entries(obj)) {
-        if (/[\t\n]/.test(rel)) {
-            console.error(JSON.stringify(section) + " key " + JSON.stringify(rel) + " contains a tab or newline");
+        if (/[\0\t\n]/.test(rel)) {
+            console.error(JSON.stringify(section) + " key " + JSON.stringify(rel) + " contains a NUL, tab or newline");
             process.exit(3);
         }
         if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) {
@@ -129,13 +212,11 @@ if (out.length > 0) process.stdout.write(out.join("\n") + "\n");
 node_status=$?
 if [[ $node_status -eq 1 ]]; then
     echo "DRIFT: $MANIFEST is not valid JSON: $manifest_entries" >&2
-    echo "  (truncated or hand-edited?) Regenerate from an AppOS-Desktop checkout:" >&2
-    echo "  ./scripts/compile-factory-context.sh   (writes compiled/ + manifest here)" >&2
+    recovery
     exit 1
 elif [[ $node_status -eq 3 ]]; then
     echo "DRIFT: $MANIFEST is valid JSON but not the expected shape: $manifest_entries" >&2
-    echo "  (hand-edited?) Regenerate from an AppOS-Desktop checkout:" >&2
-    echo "  ./scripts/compile-factory-context.sh   (writes compiled/ + manifest here)" >&2
+    recovery
     exit 1
 elif [[ $node_status -ne 0 ]]; then
     echo "error: node exited $node_status while parsing $MANIFEST: $manifest_entries" >&2
@@ -168,18 +249,25 @@ while IFS=$'\t' read -r section rel want; do
             kind="compiled artifact (edited directly, or stale vs a regen?)"
             artifact_count=$((artifact_count + 1))
             MANIFEST_ARTIFACTS+=("$rel")
+            expected=("${EXPECTED_ARTIFACTS[@]}")
             ;;
         sources)
             file="$SKILL_DIR/$rel"
             kind="source (changed without regenerating compiled/)"
             source_count=$((source_count + 1))
             MANIFEST_SOURCES+=("$rel")
+            expected=("${EXPECTED_SOURCES[@]}")
             ;;
         *)
             continue
             ;;
     esac
 
+    if ! contains "$rel" "${expected[@]}"; then
+        printf 'DRIFT: manifest "%s" lists unexpected "%s" — outside the generator inventory\n' "$section" "$rel" >&2
+        FAIL=1
+        continue
+    fi
     if [[ ! -f "$file" ]]; then
         echo "DRIFT: $file is listed in $MANIFEST but missing" >&2
         FAIL=1
@@ -199,88 +287,15 @@ if [[ $artifact_count -eq 0 || $source_count -eq 0 ]]; then
     exit 2
 fi
 
-# ── Key-set equality vs the generator's compile-input enumeration ─────────────
-# A manifest entry that is silently DROPPED (not just stale) would otherwise
-# pass every per-entry hash check above: the file it used to cover could then
-# change forever without tripping this gate. So require the manifest key sets
-# to equal, one-to-one, what compile-factory-context.sh enumerates:
-#   sources: 3 fixed prose files + index.d.ts + one <name>.d.ts per barrel
-#            module of THIS repo's index.d.ts (same derivation the generator
-#            uses; the barrel itself lives in this repo, so no cross-repo read)
-#   artifacts: the fixed pair the generator writes
-declare -a EXPECTED_SOURCES=(
-    "SKILL.md"
-    "reference/extension-api.md"
-    "reference/patterns.md"
-    "reference/plugin-api/index.d.ts"
-)
-declare -a EXPECTED_ARTIFACTS=(
-    "cli-chat-system-prompt.md"
-    "plugin-factory-context.md"
-)
-
-INDEX_DTS="$SKILL_DIR/reference/plugin-api/index.d.ts"
-skip_source_set_check=0
-if [[ ! -f "$INDEX_DTS" ]]; then
-    # Cannot derive the expected mirror-module set. This is drift in its own
-    # right (the generator hard-requires index.d.ts); skip the set comparison
-    # so its output does not mis-flag legitimate d.ts manifest entries.
-    echo "DRIFT: $INDEX_DTS is missing — cannot derive the expected mirror-module source set" >&2
-    FAIL=1
-    skip_source_set_check=1
-else
-    barrel_count=0
-    while IFS= read -r name; do
-        EXPECTED_SOURCES+=("reference/plugin-api/$name.d.ts")
-        barrel_count=$((barrel_count + 1))
-    done < <(sed -n 's/^export \* from "\.\/\(.*\)";$/\1/p' "$INDEX_DTS")
-    if [[ $barrel_count -eq 0 ]]; then
-        # Mirrors the generator, which refuses an empty barrel outright.
-        echo "error: no 'export * from \"./…\";' lines found in $INDEX_DTS — cannot derive expected source set" >&2
-        exit 2
-    fi
-fi
-
-if [[ $skip_source_set_check -eq 0 ]]; then
-    for exp in "${EXPECTED_SOURCES[@]}"; do
-        found=0
-        for rel in "${MANIFEST_SOURCES[@]}"; do
-            [[ "$rel" == "$exp" ]] && { found=1; break; }
-        done
-        if [[ $found -eq 0 ]]; then
-            echo "DRIFT: manifest \"sources\" is missing \"$exp\" — a compile input is not covered by this gate" >&2
-            FAIL=1
-        fi
-    done
-    for rel in "${MANIFEST_SOURCES[@]}"; do
-        found=0
-        for exp in "${EXPECTED_SOURCES[@]}"; do
-            [[ "$rel" == "$exp" ]] && { found=1; break; }
-        done
-        if [[ $found -eq 0 ]]; then
-            echo "DRIFT: manifest \"sources\" lists unexpected \"$rel\" — not a compile input of compile-factory-context.sh" >&2
-            FAIL=1
-        fi
-    done
-fi
-
-for exp in "${EXPECTED_ARTIFACTS[@]}"; do
-    found=0
-    for rel in "${MANIFEST_ARTIFACTS[@]}"; do
-        [[ "$rel" == "$exp" ]] && { found=1; break; }
-    done
-    if [[ $found -eq 0 ]]; then
-        echo "DRIFT: manifest \"artifacts\" is missing \"$exp\" — a generated artifact is not covered by this gate" >&2
+for exp in "${EXPECTED_SOURCES[@]}"; do
+    if ! contains "$exp" "${MANIFEST_SOURCES[@]}"; then
+        echo "DRIFT: manifest \"sources\" is missing \"$exp\" — a compile input is not covered by this gate" >&2
         FAIL=1
     fi
 done
-for rel in "${MANIFEST_ARTIFACTS[@]}"; do
-    found=0
-    for exp in "${EXPECTED_ARTIFACTS[@]}"; do
-        [[ "$rel" == "$exp" ]] && { found=1; break; }
-    done
-    if [[ $found -eq 0 ]]; then
-        echo "DRIFT: manifest \"artifacts\" lists unexpected \"$rel\" — not an artifact compile-factory-context.sh writes" >&2
+for exp in "${EXPECTED_ARTIFACTS[@]}"; do
+    if ! contains "$exp" "${MANIFEST_ARTIFACTS[@]}"; then
+        echo "DRIFT: manifest \"artifacts\" is missing \"$exp\" — a generated artifact is not covered by this gate" >&2
         FAIL=1
     fi
 done
@@ -289,11 +304,7 @@ done
 for f in "$COMPILED_DIR"/*.md; do
     [[ -e "$f" ]] || continue
     base="$(basename "$f")"
-    listed=0
-    for rel in "${MANIFEST_ARTIFACTS[@]}"; do
-        [[ "$rel" == "$base" ]] && { listed=1; break; }
-    done
-    if [[ $listed -eq 0 ]]; then
+    if ! contains "$base" "${MANIFEST_ARTIFACTS[@]}"; then
         echo "DRIFT: $f exists in compiled/ but is not listed in $MANIFEST" >&2
         FAIL=1
     fi
@@ -301,8 +312,7 @@ done
 
 if [[ $FAIL -ne 0 ]]; then
     echo "" >&2
-    echo "compiled/ is stale. Regenerate from an AppOS-Desktop checkout:" >&2
-    echo "  ./scripts/compile-factory-context.sh   (writes compiled/ + manifest here)" >&2
+    recovery
     exit 1
 fi
 
