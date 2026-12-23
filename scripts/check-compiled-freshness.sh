@@ -125,14 +125,27 @@ validate_factory_snapshot() (
     done
 
     local barrel="$SKILL_DIR/$FACTORY_DECLARATION_DIR/index.d.ts"
-    local exports
-    # Like the Desktop generator, validate the whole barrel after comments.
-    exports="$(node -e '
+    # Check complete lines in Node. Removing comments can join split tokens,
+    # and a shell command substitution would silently discard NUL bytes.
+    if ! node -e '
 const source = require("node:fs").readFileSync(process.argv[1], "utf8");
-const lines = source.replace(/\/\*[\s\S]*?\*\//g, "").split("\n");
-process.stdout.write(lines.filter(line => !/^\s*(?:\/\/|$)/.test(line)).join("\n"));
-' "$barrel")" || return 1
-    if [[ "$exports" != "$(printf 'export * from "./%s";\n' "${FACTORY_MODULES[@]}")" ]]; then
+if (/[\0\r\u2028\u2029]/.test(source)) process.exit(1);
+const expected = process.argv.slice(2).map(name => `export * from "./${name}";`);
+let inBlock = false;
+let next = 0;
+for (const line of source.split("\n")) {
+    const text = line.trim();
+    if (!inBlock && (!text || text.startsWith("//"))) continue;
+    if (inBlock || text.startsWith("/*")) {
+        const end = text.indexOf("*/", inBlock ? 0 : 2);
+        inBlock = end < 0;
+        if (!inBlock && text.slice(end + 2).trim()) process.exit(1);
+        continue;
+    }
+    if (line !== expected[next++]) process.exit(1);
+}
+if (inBlock || next !== expected.length) process.exit(1);
+' "$barrel" "${FACTORY_MODULES[@]}"; then
         printf 'DRIFT: unexpected Factory barrel exports or order in %s\n' "$barrel" >&2
         return 1
     fi
@@ -162,8 +175,8 @@ validate_factory_snapshot || exit 1
 recovery() {
     echo "Restore the original bytes in an isolated worktree." >&2
     echo "First run scripts/check-compiled-freshness.sh in Dev Plugin to verify exact Factory input names." >&2
-    echo "On case-insensitive volumes the pinned Desktop companion can miss case-only renames." >&2
-    echo "After the Dev check passes, run this from AppOS-Desktop commit 9c24fa200704c2cd4f8aa95b4b60d5217819491d:" >&2
+    echo "Original Desktop pair 9c24fa200704c2cd4f8aa95b4b60d5217819491d can miss case-only changes." >&2
+    echo "After the Dev check passes, use the Desktop validator at 4225441837c9fb3ef6b35cff3d04c778661d40c6." >&2
     echo "  scripts/compile-factory-context.sh --dev-plugin-path <physical-path> --check" >&2
 }
 

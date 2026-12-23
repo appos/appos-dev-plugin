@@ -67,10 +67,16 @@ appos-dev-plugin/
 └── LICENSE
 ```
 
-Verify the Alpha artifacts with AppOS-Desktop commit
-`9c24fa200704c2cd4f8aa95b4b60d5217819491d`. From that exact checkout, pass
-the physical path to this repository. This command checks both copies and
-their manifests without changing them.
+The original Factory artifacts were paired with AppOS-Desktop commit
+`9c24fa200704c2cd4f8aa95b4b60d5217819491d`. It can miss case-only renames on
+case-insensitive volumes. Keep that checkout for reproducing the original
+pair. Use the separate Desktop validation successor
+`4225441837c9fb3ef6b35cff3d04c778661d40c6` for the independent check. It preserves
+the original twelve inputs and both generated Markdown files.
+
+Run `scripts/check-compiled-freshness.sh` here first. From that exact Desktop
+successor, pass the physical path to this repository. The command checks both
+copies and their manifests without changing them.
 
 ```bash
 scripts/compile-factory-context.sh --dev-plugin-path /path/to/appos-dev-plugin --check
