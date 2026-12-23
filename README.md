@@ -71,7 +71,7 @@ The original Factory artifacts were paired with AppOS-Desktop commit
 `9c24fa200704c2cd4f8aa95b4b60d5217819491d`. It can miss case-only renames on
 case-insensitive volumes. Keep that checkout for reproducing the original
 pair. Use the separate Desktop validation successor
-`4225441837c9fb3ef6b35cff3d04c778661d40c6` for the independent check. It preserves
+`ba1c34c17ee4193c416c103468fb4e6ec0d52d25` for the independent check. It preserves
 the original twelve inputs and both generated Markdown files.
 
 Run `scripts/check-compiled-freshness.sh` here first. From that exact Desktop
