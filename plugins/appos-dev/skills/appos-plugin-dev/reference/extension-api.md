@@ -256,23 +256,86 @@ reserved word. `export(namespace)` returns base64 JSONL.
 
 #### `ctx.vault` — native credential setup and request templates
 
-Build key-free. An installed plugin may call
-`ctx.vault.requestSetup({ service, keyName, origin })` directly from its trusted
-native WebPanel callback. The host validates exact pathless HTTPS origin,
-declared network scope, and `vault.store`/`vault.read`/`vault.list` grants,
-then presents a native masked entry or saved-key picker. The plugin receives
-only `{ status: "saved" | "existing", keyRef }` or a sanitized terminal status
-(`cancelled`, `expired`, `denied`, `unavailable`, `busy`, `failed`, or
-`indeterminate`). Never collect raw keys in chat, plugin forms, JavaScript,
-source, `.env`, shell, clipboard, or logs. A missing or delayed native call
-fails visibly and does not fall back to raw material.
+Build key-free. The Alpha host can expose native setup through
+`ctx.vault.requestSetup({ service, keyName, origin })`. Published SDK 3.0.2
+has no declaration for that host extension. Detect it during an
+`onWebPanelMessage` callback for the setup control and invoke it before the
+first `await` to retain the host's trusted origin. Add this branch to the
+panel's existing dispatcher. The host keeps one handler per panel ID and
+replaces it on re-registration. Keep the existing routing for other messages.
+Deliver completion through a separate panel message. Use the configured
+provider's exact pathless HTTPS origin. Native setup requires network access
+to that origin and approved `vault.store`, `vault.read`, and `vault.list`
+grants. The host presents masked
+entry or a saved-key picker. Keep the returned opaque reference inside the
+plugin. Panel messages and logs carry status alone.
+
+```ts
+import type { PluginContext, WebPanelMessage } from '@appos.space/plugin-types';
+
+type Vault = PluginContext['vault'];
+type VaultWithSetup = Vault & {
+    requestSetup(request: { service: string; keyName: string; origin: string }): Promise<unknown>;
+};
+
+function hasSetup(vault: Vault): vault is VaultWithSetup {
+    return 'requestSetup' in vault && typeof vault.requestSetup === 'function';
+}
+
+async function credentialSetupStatus(
+    ctx: PluginContext, keepRef: (keyRef: string) => void | Promise<void>,
+): Promise<'ready' | 'unavailable' | 'incomplete'> {
+    try {
+        const vault = ctx.vault;
+        if (!hasSetup(vault)) return 'unavailable';
+        const result = await vault.requestSetup({
+            service: 'example', keyName: 'apiKey', origin: 'https://api.example.invalid',
+        });
+        if (result && typeof result === 'object' && 'status' in result &&
+            (result.status === 'saved' || result.status === 'existing') &&
+            'keyRef' in result && typeof result.keyRef === 'string' && result.keyRef.trim()) {
+            await keepRef(result.keyRef);
+            return 'ready';
+        }
+    } catch {
+        return 'incomplete';
+    }
+    return 'incomplete';
+}
+
+// Call directly from the panel's existing onWebPanelMessage handler.
+function dispatchPanelMessage(
+    ctx: PluginContext,
+    panelId: string,
+    message: WebPanelMessage,
+    keepRef: (keyRef: string) => void | Promise<void>,
+    handleOtherMessage: (message: WebPanelMessage) => void,
+) {
+    const { data, instanceId } = message;
+    if (!data || typeof data !== 'object' || !('type' in data) || data.type !== 'setupCredential') {
+        handleOtherMessage(message);
+        return;
+    }
+    // Start native setup in this callback before yielding to the event loop.
+    void credentialSetupStatus(ctx, keepRef)
+        .then(status => ctx.ui.postToWebPanel(
+            panelId, { type: 'credentialSetupStatus', status }, { instanceId },
+        ))
+        .catch(() => console.warn('Could not report credential setup status.'));
+}
+```
+
+Show the returned status in the panel. A cancelled, rejected or malformed setup
+stays incomplete. Keep raw keys in the native dialog and do not fall back to a
+plugin form, chat prompt, file or shell command.
 
 The returned opaque ref is consumed through `ctx.vault.use` and
 `ctx.vault.buildRequest`. Header auth uses `scheme: "bearer"` or
 `scheme: "apiKey"` with `headerName`; query auth uses `scheme: "apiKey"` with
-`queryParameterName`. Body and path templates use typed secret nodes so the
-secret never enters plugin memory. Unsupported template shapes are rejected,
-and redirects cannot widen the signed origin policy.
+`queryParameterName` on hosts that support it. Alpha host body and path templates
+use typed secret nodes so the secret never enters plugin memory. The published
+3.0.2 `buildRequest` descriptor accepts `AnyJSONValue`; the host checks template
+shape and signed origin policy.
 
 Builder setup remains a separate route. A Builder should discover the MCP
 `appos_setup_credential(service,keyName,origin)` tool after deploy and then

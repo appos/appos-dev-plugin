@@ -5,17 +5,17 @@
     "plugin-factory-context.md": "fdb883933d804c95245ed677a6cce11a47b28fc369ff679cd6a884d0e373c77e"
   },
   "sources": {
-    "SKILL.md": "bbdbe44a5312f951fe1a98aeda1bcb33f477e289b1c52eaa65d2d6d48aded63a",
-    "reference/extension-api.md": "35d395132050fe942285b48183eb33b7b32a0e512e784bb0e591e006fd2a0c49",
-    "reference/patterns.md": "375a5b984a7b3b6af06bb0fb100b6c85897a3bf6626bd2c754359d3f5a09509b",
-    "reference/plugin-api/index.d.ts": "7299f52226d577aa8ad6160357a8dee2e02f90bb19a18f93ec31d605f5756b27",
-    "reference/plugin-api/core.d.ts": "0fcf913b05e7276555fb1d0e656aabdb8857a12667ccb2b7951b3bff0682ae9b",
-    "reference/plugin-api/views.d.ts": "323f8570fe1c0e6140b5ee1f46cf79f368dc4d920e4b14544e5bf5753ae05f1e",
-    "reference/plugin-api/namespaces.d.ts": "35f7005567e13eef3bac4fea4928b88a80b07aee91f814c1a7b33ae0dd195456",
-    "reference/plugin-api/namespaces-core-plugins.d.ts": "3dab53df5b1802d56bd154ffa72c2b110f5f701affe054c8c2df99837f6245c3",
-    "reference/plugin-api/permissions.d.ts": "80b890f0eac15d612cd45b6892e348a16bbcd2eee2d515909583a7d25ed3c775",
-    "reference/plugin-api/colors.d.ts": "bb57988f9a884aac5688adfc3e498e92617dfae257829a78aae1ed18ae051a95",
-    "reference/plugin-api/fonts.d.ts": "a0fbe8f1c761bc1d5418ac5b15f2ba7c1bd33be14dd3a0bc3f007b84d28335e2",
-    "reference/plugin-api/icons.d.ts": "67d8c54c447c0f8b5a8f28f6375dc1956b68770221ff3028c0b73d8d039b546e"
+    "factory-inputs/guide.md": "bbdbe44a5312f951fe1a98aeda1bcb33f477e289b1c52eaa65d2d6d48aded63a",
+    "factory-inputs/extension-api.md": "35d395132050fe942285b48183eb33b7b32a0e512e784bb0e591e006fd2a0c49",
+    "factory-inputs/patterns.md": "375a5b984a7b3b6af06bb0fb100b6c85897a3bf6626bd2c754359d3f5a09509b",
+    "factory-inputs/plugin-api/index.d.ts": "7299f52226d577aa8ad6160357a8dee2e02f90bb19a18f93ec31d605f5756b27",
+    "factory-inputs/plugin-api/core.d.ts": "0fcf913b05e7276555fb1d0e656aabdb8857a12667ccb2b7951b3bff0682ae9b",
+    "factory-inputs/plugin-api/views.d.ts": "323f8570fe1c0e6140b5ee1f46cf79f368dc4d920e4b14544e5bf5753ae05f1e",
+    "factory-inputs/plugin-api/namespaces.d.ts": "35f7005567e13eef3bac4fea4928b88a80b07aee91f814c1a7b33ae0dd195456",
+    "factory-inputs/plugin-api/namespaces-core-plugins.d.ts": "3dab53df5b1802d56bd154ffa72c2b110f5f701affe054c8c2df99837f6245c3",
+    "factory-inputs/plugin-api/permissions.d.ts": "80b890f0eac15d612cd45b6892e348a16bbcd2eee2d515909583a7d25ed3c775",
+    "factory-inputs/plugin-api/colors.d.ts": "bb57988f9a884aac5688adfc3e498e92617dfae257829a78aae1ed18ae051a95",
+    "factory-inputs/plugin-api/fonts.d.ts": "a0fbe8f1c761bc1d5418ac5b15f2ba7c1bd33be14dd3a0bc3f007b84d28335e2",
+    "factory-inputs/plugin-api/icons.d.ts": "67d8c54c447c0f8b5a8f28f6375dc1956b68770221ff3028c0b73d8d039b546e"
   }
 }

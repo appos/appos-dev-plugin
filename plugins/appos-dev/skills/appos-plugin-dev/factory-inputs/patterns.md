@@ -1,0 +1,1129 @@
+# Patterns — canonical AppOS plugin shapes
+
+From [appos-plugin-ytdlp](https://github.com/appos/appos-plugin-ytdlp): prefer
+local source, else raw `main/<path>` or https://docs.appos.space. Shipped SDK
+2.4 shapes adapted to 3.0.0. Standalone snippets: replace `declare` stubs.
+
+## 1. Entry point + disposables
+
+**File**: `src/main.ts`
+
+The canonical activate/deactivate shape. Push every disposer into
+`disposables[]` as it's created; drain in reverse on deactivate.
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+
+// These live in sibling modules (src/state.ts, src/panels/*.ts, ...):
+declare function initState(ctx: PluginContext): Promise<void>;
+declare function initPaths(ctx: PluginContext): Promise<void>;
+declare function registerDownloadPanel(ctx: PluginContext): Promise<() => void>;
+declare function registerLibraryPanel(ctx: PluginContext): Promise<() => void>;
+declare function registerWorkspace(ctx: PluginContext): Promise<() => void>;
+declare function registerMenubar(ctx: PluginContext): Promise<() => void>;
+declare function flushState(): void;
+
+const disposables: Array<() => void | Promise<void>> = [];
+
+async function activate(ctx: PluginContext): Promise<void> {
+    console.log(`[${ctx.pluginId}] activating`);   // metadata scalars are typed in 3.0.0
+
+    await initState(ctx);
+    await initPaths(ctx);
+
+    disposables.push(await registerDownloadPanel(ctx));
+    disposables.push(await registerLibraryPanel(ctx));
+    disposables.push(await registerWorkspace(ctx));
+    disposables.push(await registerMenubar(ctx));
+    const quitToken = ctx.events.subscribe('app.willQuit', flushState);
+    disposables.push(() => ctx.events.unsubscribe(quitToken));
+
+    console.log(`[${ctx.pluginId}] ready`);
+}
+
+async function deactivate(): Promise<void> {
+    while (disposables.length > 0) {
+        const d = disposables.pop();
+        try {
+            await d?.();
+        } catch (err) {
+            const name = err instanceof Error ? err.constructor.name : 'unknown';
+            console.error(`[plugin] Dispose error (${name})`);
+        }
+    }
+}
+
+(globalThis as unknown as { activate: typeof activate }).activate = activate;
+(globalThis as unknown as { deactivate: typeof deactivate }).deactivate = deactivate;
+```
+
+**Why globalThis and not ESM export**: the IIFE bundle runs the entire file
+once; the host reads `globalThis.activate` and `globalThis.deactivate`
+after evaluation. ESM exports disappear inside the IIFE closure.
+
+## 2. Public action with execution context (fn-89)
+
+**File**: `src/actions/register-actions.ts`
+
+Handlers receive one `ActionExecutionContext`; read validated input via
+`exec.input`. Use a **`type` alias**: `interface` assertions fail TS2352.
+
+```ts
+import type { ActionExecutionContext, PluginContext } from '@appos.space/plugin-types';
+
+type DownloadUrlInput = { url: string; format?: string };
+
+declare function enqueueDownload(url: string, format?: string): Promise<string[]>;
+
+export async function registerActions(ctx: PluginContext): Promise<() => Promise<void>> {
+    const token = await ctx.actions.register(
+        {
+            id: 'downloadUrl',
+            title: 'Download Media URL',
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    url: { type: 'string' },
+                    format: { type: 'string', enum: ['best', 'mp4', 'mp3'] },
+                },
+                required: ['url'],
+                additionalProperties: false,
+            },
+            outputSchema: {
+                type: 'object',
+                properties: {
+                    enqueuedIds: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['enqueuedIds'],
+            },
+            visibility: ['api', 'agent', 'automation'],
+            risk: 'external', // enqueues a network download
+            approval: 'auto',
+        },
+        async (exec: ActionExecutionContext) => {
+            const input = exec.input as DownloadUrlInput;
+            const url = input.url.trim();
+            if (!/^https?:\/\//.test(url)) {
+                throw new Error('Invalid media URL');
+            }
+            const enqueuedIds = await enqueueDownload(url, input.format);
+            if (enqueuedIds.length === 0) {
+                // Fail the receipt with an actionable message.
+                throw new Error('URL was not enqueued — check plugin settings.');
+            }
+            return { enqueuedIds };
+        },
+    );
+    return async () => { await ctx.actions.unregister(token); };
+}
+```
+
+**Key points**:
+- `exec.input` is the schema-validated payload — the handler NEVER receives
+  the raw input as its parameter. `exec` also carries `invocationId`,
+  `source` (the `InvocationSource` union: `"user" | "plugin" | "agent" |
+  "recipe" | "sequence" | "system"`), and optional `sourceId`.
+- Throwing fails the invocation receipt with your message — throw
+  actionable errors, not raw internals.
+- `visibility: ['agent']` makes the action available to AI agents as a
+  tool; write `inputSchema` descriptions as if an LLM will read them (it
+  will).
+- `register` resolves to a handle token — keep it for `unregister` in your
+  dispose path.
+
+## 3. `extensions[]` + runtime dual registration
+
+**Files**: `plugin.json` + `src/main.ts`
+
+Declare actions in the manifest AND bind handlers at runtime. Manifest
+entries appear in discovery (badged "manifest only"); invocation returns
+`ACTION_NOT_FOUND` until runtime registration. Ship BOTH.
+
+```json
+{
+    "extensions": [
+        {
+            "extensionPoint": "actions.definition",
+            "contribution": {
+                "id": "clear-completed",
+                "displayName": "Clear Completed Downloads",
+                "inputSchema": { "type": "object" },
+                "visibility": ["palette", "automation"],
+                "risk": "write",
+                "approval": "auto"
+            }
+        }
+    ]
+}
+```
+
+```ts
+// Runtime side of the dual registration. For palette-style actions that
+// already exist as commands, project the command into the action catalog:
+ctx.commands.register('clear-completed', async () => {
+    // ... clear the queue ...
+});
+const actionToken = await ctx.actions.registerFromCommand('clear-completed', {
+    title: 'Clear Completed Downloads',
+    visibility: ['palette', 'automation'],
+    risk: 'write',
+});
+void actionToken; // thread into disposables
+```
+
+For input-bearing actions, the runtime half is a full
+`ctx.actions.register(def, handler)` (pattern 2) whose `def` mirrors the
+manifest contribution. Other extension points (notification channels,
+recipes/sequences definitions, surface contributions) do NOT need this
+workaround — their manifest path works; only ACTION definitions do.
+
+## 4. Notification emit with routing-first mindset (fn-97)
+
+**File**: `src/notify.ts`
+
+`ctx.notifications.emit` never picks a channel — the user's routing rules
+and the host filter chain decide delivery. Manifest prerequisites (the
+validator enforces this chain): `notifications.emit` + `actions.invoke`
+permissions AND a dependency on `space.appos.core.notifications`.
+
+```json
+{
+    "permissions": ["notifications.emit", "actions.invoke"],
+    "dependencies": {
+        "plugins": [
+            { "id": "space.appos.core.notifications", "required": true }
+        ]
+    }
+}
+```
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+
+export async function notifyDownloadComplete(ctx: PluginContext, filename: string): Promise<void> {
+    try {
+        const handle = await ctx.notifications.emit({
+            level: 'info',
+            title: 'Download complete',
+            body: `${filename} finished downloading.`,
+            category: 'downloads',
+            metadata: { filename },
+        });
+        void handle.notificationId; // keep if you may cancel() later
+    } catch (err) {
+        // Notifications are best-effort UX — never let emit failure break
+        // the operation that triggered it.
+        const name = err instanceof Error ? err.constructor.name : 'unknown';
+        console.error(`[notify] emit failed (${name})`);
+    }
+}
+```
+
+**Key points**:
+- Set a stable `category` — users route on it (`downloads`, `errors`, ...).
+- `cancel(notificationId)` returns `boolean` uniformly (`false` collapses
+  missing/foreign/terminal — anti-enumeration); it does not throw for those.
+- Use `ctx.feedback.toast/hud` for always-local, in-app feedback;
+  `ctx.notifications.emit` for user-routable events (may leave the machine
+  via webhook channels).
+
+## 5. Scheduled job owning its lifecycle (fn-90)
+
+**File**: `src/maintenance.ts`
+
+Schedule on activation, cancel on dispose. All methods take the
+owner-scoped `token` returned by `scheduleJob`. Requires
+`scheduler.job.own`.
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+
+export async function scheduleNightlySweep(ctx: PluginContext): Promise<() => Promise<void>> {
+    const { token } = await ctx.scheduler.scheduleJob({
+        name: 'nightly-sweep',
+        trigger: { kind: 'cron', expression: '0 3 * * *' },   // DST-safe cron
+        action: { kind: 'action', actionId: 'clear-completed', input: {} },
+        catchupStrategy: 'skip',   // don't replay missed windows on relaunch
+    });
+
+    return async () => {
+        try { await ctx.scheduler.cancel(token); } catch { /* already gone */ }
+    };
+}
+```
+
+**Key points**:
+- The `action.actionId` must be a registered fn-89 action (pattern 2/3) —
+  the scheduler dispatches through the action pipeline, so receipts,
+  rate limits, and approval policy all apply.
+- `catchupStrategy`: `'skip'` | `'runOnce'` | `'runAll'` — choose
+  explicitly; `'runAll'` after a week offline can flood.
+- `triggerNow(token)` is the debug/"Run now" path — same dispatch pipeline.
+- `history(token, limit?)` + `nextFire(token)` power a status UI cheaply.
+
+## 6. WebView panel registration
+
+**File**: `src/panels/download-panel.ts`
+
+```ts
+import type { PluginContext, WebPanelMessage } from '@appos.space/plugin-types';
+
+type PanelInboundMessage = { v: 1; type: string };
+
+// src/types/webview-messages.ts (pattern 7):
+declare function parseInbound(data: unknown): PanelInboundMessage | null;
+declare function handle(ctx: PluginContext, msg: PanelInboundMessage, envelope: WebPanelMessage): Promise<void>;
+
+export function registerDownloadPanel(ctx: PluginContext): () => void {
+    let disposed = false;
+
+    const panelToken = ctx.ui.registerWebPanel('download', {
+        title: 'Downloads',
+        icon: 'arrow.down.circle',
+        htmlPath: 'webview/download/index.html',
+        allowNavigation: false,
+    });
+
+    const messageToken = ctx.ui.onWebPanelMessage('download', (envelope) => {
+        if (disposed) return;
+        const msg = parseInbound(envelope.data);
+        if (!msg) return;
+
+        Promise.resolve().then(() => handle(ctx, msg, envelope)).catch((err) => {
+            const name = err instanceof Error ? err.constructor.name : 'unknown';
+            console.error(`[download] Handler "${msg.type}" failed (${name})`);
+        });
+    });
+
+    return () => {
+        disposed = true;
+        for (const token of [messageToken, panelToken]) {
+            if (typeof token === 'string') ctx.ui.unregister(token);
+        }
+    };
+}
+```
+
+**Key points**:
+- The current host returns distinct opaque strings from `registerWebPanel`,
+  `onWebPanelMessage`, and `onWebPanelRequest`. `ui.unregister(token)`
+  disposes only that bridge's matching kind and generation. A handler token
+  removes only its callback, not the panel or the other handler kind.
+- Short panel IDs address messaging/pane APIs; they are not disposal tokens.
+  Re-registering the same panel or handler kind replaces its generation;
+  old, repeated, foreign, malformed tokens and panel IDs are harmless no-ops.
+- Earlier host builds (including earlier 1.0.0 builds) returned `undefined`.
+  Guard each token with `typeof token === 'string'`; keep the `disposed`
+  flag to suppress late work and older-host callbacks until plugin unload.
+  A version label alone does not establish token support.
+- Wrap every handler in `Promise.resolve().then(...).catch(...)` so sync
+  throws and async rejections land in the same error path.
+- Never log raw `err.message` — it may contain URLs, credentials, or user
+  input. Log the error constructor name only.
+
+## 7. Typed message protocol
+
+**File**: `src/types/webview-messages.ts`
+
+```ts
+export type QueueEntry = {
+    id: string;
+    url: string;
+    status: 'queued' | 'active' | 'complete' | 'failed';
+};
+export type ProbeMetadata = { title: string; durationSeconds?: number };
+
+export type PanelInboundMessage =
+    | { v: 1; type: 'probe-url'; probeId: string; url: string }
+    | { v: 1; type: 'queue-download'; requestId: string; url: string; format: string }
+    | { v: 1; type: 'request-state' };
+
+export type PanelOutboundMessage =
+    | { v: 1; type: 'state-update'; queue: QueueEntry[] }
+    | { v: 1; type: 'probe-result'; probeId: string; metadata: ProbeMetadata }
+    | { v: 1; type: 'enqueue-ack'; requestId: string; ok: boolean; error?: string };
+
+export function parseInbound(data: unknown): PanelInboundMessage | null {
+    if (typeof data !== 'object' || data === null) return null;
+    const m = data as Record<string, unknown>;
+    if (m.v !== 1) return null;
+    // Validate EVERY variant's required fields before the cast. Checking
+    // only `v` + `typeof type === 'string'` is NOT enough: it would accept
+    // { v: 1, type: 'queue-download' } and hand downstream code a message
+    // with requestId/url/format missing — violating the untrusted-input
+    // contract these messages arrive under.
+    switch (m.type) {
+        case 'probe-url':
+            if (typeof m.probeId !== 'string' || typeof m.url !== 'string') return null;
+            break;
+        case 'queue-download':
+            if (typeof m.requestId !== 'string' || typeof m.url !== 'string' ||
+                typeof m.format !== 'string') return null;
+            break;
+        case 'request-state':
+            break; // no fields beyond the discriminator
+        default:
+            return null; // unknown type — reject, no fallthrough
+    }
+    return data as PanelInboundMessage;
+}
+```
+
+Always version with `v: 1` and correlate request/response with a unique ID
+(`probeId`, `requestId`). WebView panels can have multiple instances —
+responses broadcast via `postToWebPanel` fan out to all of them, so
+without correlation IDs, responses get cross-applied.
+
+## 8. Throttled broadcast with JSC fallback
+
+**File**: `src/panels/download-panel.ts`
+
+```ts
+declare const state: { getQueue(): unknown[] };
+
+// NonNullable because JSC may not inject timers — the guard below narrows
+let throttleTimer: ReturnType<NonNullable<typeof setTimeout>> | undefined;
+let lastBroadcast = 0;
+
+function broadcastQueue(): void {
+    if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') {
+        // JSC may not inject timers — fall back to synchronous
+        ctx.ui.postToWebPanel('download', {
+            v: 1, type: 'queue-update', entries: [...state.getQueue()],
+        });
+        return;
+    }
+    const now = Date.now();
+    const remaining = 100 - (now - lastBroadcast);
+    clearTimeout(throttleTimer);
+    if (remaining <= 0) {
+        lastBroadcast = now;
+        ctx.ui.postToWebPanel('download', {
+            v: 1, type: 'queue-update', entries: [...state.getQueue()],
+        });
+    } else {
+        throttleTimer = setTimeout(() => {
+            lastBroadcast = Date.now();
+            ctx.ui.postToWebPanel('download', {
+                v: 1, type: 'queue-update', entries: [...state.getQueue()],
+            });
+        }, remaining);
+    }
+}
+
+void broadcastQueue;
+```
+
+**Why not use `throttle` from `@appos.space/plugin-utils`**: it calls
+`setTimeout` unconditionally. JSC may not inject timers, so roll a version
+that degrades to synchronous broadcasts. The 100ms target gives ~10 Hz
+updates — the sweet spot for progress UIs.
+
+## 9. pipeShellToWebPanel wrapper
+
+**File**: `src/services/downloader.ts`
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+
+async function runYtDlp(ctx: PluginContext, url: string, outputDir: string): Promise<void> {
+    const result = await ctx.ui.pipeShellToWebPanel('download', {
+        command: 'yt-dlp',
+        args: [
+            '--ignore-config',               // block ambient user config from injecting flags
+            '--newline',
+            '--progress-template', '[progress]%(progress)j',
+            '-o', '%(title)s [%(id)s].%(ext)s',
+            url,
+        ],
+        cwd: outputDir,                      // MUST be absolute, tilde-expanded
+        timeout: 119,                        // host caps at 120s
+    });
+
+    if (result.exitCode !== 0) {
+        console.error('[downloader] yt-dlp failed (YtDlpExit)');
+        // Never log result.stderr raw — may contain URLs
+    }
+}
+
+void runYtDlp;
+```
+
+**Gotchas**:
+- `pipeShellToWebPanel` lives on `ctx.ui`, NOT `ctx.shell` (stale docs are wrong)
+- 120s hard cap; long jobs need resume loops with `--continue`
+- `cwd` must be absolute and tilde-expanded; T1 sandbox rejects relative paths and `~`
+- Always pass `--ignore-config` or the tool's equivalent
+- Chunks broadcast to ALL live instances of the panel, and this cannot be
+  filtered: the chunk is `{ stream, data, bytesTotal }` — it carries no
+  instance identifier (`envelope.instanceId` exists only on
+  WebView→plugin messages, not on outbound chunks). If you need
+  per-instance isolation, don't use `pipeShellToWebPanel` — run the
+  command with `ctx.shell.execute({ onData })` and forward chunks
+  yourself via `ctx.ui.postToWebPanel(panelId, msg, { instanceId })`
+
+## 10. Workspace template registration
+
+**File**: `src/workspace/template.ts`
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+
+export const WORKSPACE_ID = 'ytdlp-workspace';
+
+export async function registerWorkspace(ctx: PluginContext): Promise<() => void> {
+    // register() returns Promise<string> (the workspace ID)
+    // source is auto-stamped by register() — do not pass it manually
+    await ctx.workspaces.register({
+        schemaVersion: 1,
+        id: WORKSPACE_ID,
+        name: 'Downloads',
+        icon: 'arrow.down.circle',
+        leftPane: {
+            tabs: [
+                { type: 'pluginPanel', panelId: 'download' },
+                { type: 'terminal' },
+            ],
+            activeTab: 0,
+        },
+        rightPane: {
+            tabs: [
+                { type: 'pluginPanel', panelId: 'library' },
+                { type: 'fileBrowser' },
+                { type: 'webBrowser' },
+            ],
+            activeTab: 0,
+        },
+    });
+
+    // Note: registration only. Apply is done unconditionally at the END of
+    // activate(), NOT here, NOT gated on a first-run cache flag.
+    // No explicit unregister needed — ephemeral templates clean on deactivation.
+    return () => {};
+}
+```
+
+Then, at the end of `activate()`:
+
+```ts
+declare const WORKSPACE_ID: string;
+
+// Step N (last): apply workspace so the user sees the UI immediately.
+// activate() runs once per host launch, so this is effectively once-per-launch.
+//
+// IMPORTANT: apply() resolves false (not an error) when no browser window
+// is focused — e.g. when the plugin first activates from the Settings
+// sheet. Always fall back to showPaneTab() so the user sees something.
+try {
+    const applied = await ctx.workspaces.apply(WORKSPACE_ID);
+    if (!applied) {
+        try { ctx.ui.showPaneTab('download', { title: 'Downloads', pane: 'left' }); } catch { /* ok */ }
+    }
+} catch (err) {
+    console.warn('[my-plugin] workspaces.apply on activation failed:', err);
+}
+```
+
+> **DO NOT use an `applyIfFirstRun(ctx)` / `cache.get('initialized')` gate.**
+>
+> Gating workspace apply behind a cache flag is the #1 cause of "plugin
+> installed but no UI is visible". On first launch it works; on every
+> subsequent launch the user is left in whatever workspace they were in
+> before, with no reliable way to discover the plugin's panels. Apply
+> unconditionally in `activate()` and move on.
+
+**Panel-open commands**: `ctx.ui.showPaneTab(panelId, options?)` focuses an
+existing tab or creates one. Use `workspaces.apply()` first when the
+command depends on the full dual-pane layout:
+
+```ts
+declare const WORKSPACE_ID: string;
+
+ctx.commands.register('open-download-panel', {
+    title: 'Open yt-dlp Downloader',
+    handler: async () => {
+        try { await ctx.workspaces.apply(WORKSPACE_ID); } catch (err) { console.warn(err); }
+        try { ctx.ui.showPaneTab('download', { title: 'Downloads', pane: 'left' }); } catch { /* workspace apply already surfaced it */ }
+    },
+});
+```
+
+**Note**: `ctx.cache.get` returns the **deserialized** value (no
+JSON.parse). Pass `persist: true` for durability across restarts.
+
+## 11. Menubar registration with popover content
+
+**File**: `src/menubar/menubar.ts`
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+import { vstack, section, listItem, button } from '@appos.space/view-builders';
+
+declare const state: { getQueue(): unknown[]; subscribe(listener: () => void): () => void };
+declare const WORKSPACE_ID: string;
+
+export async function registerMenubar(ctx: PluginContext): Promise<() => void> {
+    await ctx.menubar.register({ icon: 'arrow.down.circle' });
+
+    // REQUIRED: populate the popover — without this, clicking shows "No content"
+    function buildPopoverContent() {
+        const count = state.getQueue().length;
+        return vstack([
+            section('Downloads', { icon: 'arrow.down.circle', badge: String(count) }, [
+                listItem('Active downloads', { icon: 'arrow.down', subtitle: `${count} in progress` }),
+            ]),
+            button('Open Dashboard', { action: 'open-dashboard' }),
+        ]);
+    }
+
+    let unsubscribed = false;
+    let clickToken: string | undefined;
+    let unsubscribeQueue: (() => void) | undefined;
+
+    // Transactional init: register() already succeeded, so any failure in
+    // the steps below must remove the status item before rethrowing —
+    // otherwise this function rejects and leaves a dangling menu bar item
+    // nobody holds a disposer for.
+    try {
+        await ctx.menubar.setContent(buildPopoverContent());
+
+        // ctx.events.subscribe returns a string token, not a disposer
+        clickToken = ctx.events.subscribe('menubar.clicked', async () => {
+            if (unsubscribed) return;
+            try { await ctx.workspaces.apply(WORKSPACE_ID); } catch { /* may not exist yet */ }
+            try { ctx.ui.showPaneTab('download', { title: 'Downloads', pane: 'left' }); } catch { /* ok */ }
+        });
+
+        // Update badge AND popover content as queue changes
+        unsubscribeQueue = state.subscribe(() => {
+            const count = state.getQueue().length;
+            void ctx.menubar.setBadge(count > 0 ? count : 0);
+            ctx.menubar.setContent(buildPopoverContent()).catch(() => {});
+        });
+    } catch (err) {
+        unsubscribed = true;
+        if (clickToken !== undefined) ctx.events.unsubscribe(clickToken);
+        unsubscribeQueue?.();
+        await ctx.menubar.remove().catch(() => { /* best effort */ });
+        throw err;
+    }
+
+    return () => {
+        unsubscribed = true;
+        if (clickToken !== undefined) ctx.events.unsubscribe(clickToken);
+        unsubscribeQueue?.();
+        ctx.menubar.remove().catch(() => { /* ignore */ });
+    };
+}
+```
+
+**Popover content is mandatory**: without `setContent()`, the popover says
+"No content" — `register()` + `setBadge()` + `menubar.clicked` all work
+fine without it, so it's easy to miss. Update it reactively alongside
+`setBadge()`.
+
+**Transactional init**: if any step fails after `register` succeeds, call
+`remove()` in the catch (as the example above does) so the menu bar
+doesn't leak a dangling item — a rejected init means the caller never
+receives the disposer, so nothing else will ever clean it up.
+
+## 12. Smart folder filter with closure capture
+
+**File**: `src/smart-folders/filters.ts`
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+
+type LibraryState = {
+    favorites: Array<{ url: string }>;
+    subscribe(listener: () => void): () => void;
+};
+
+export async function registerFilters(ctx: PluginContext, state: LibraryState): Promise<() => void> {
+    let favoritesByUrl: Map<string, boolean> = new Map();
+
+    const rebuild = () => {
+        favoritesByUrl = new Map<string, boolean>(state.favorites.map((f) => [f.url, true]));
+    };
+    rebuild();
+
+    const unsubState = state.subscribe(rebuild);
+
+    let disposed = false;
+    // registerFilterType returns Promise<string> (the namespaced filter type ID)
+    // There is no unregister API — filters auto-clean on plugin deactivation
+    await ctx.smartFolders.registerFilterType({
+        id: 'ytdlp-favorites',
+        displayName: 'Favorites',
+        evaluate: (item: { url: string; metadata: Record<string, unknown> }) => {
+            if (disposed) return false;
+            return favoritesByUrl.has(item.url);
+        },
+    });
+
+    return () => {
+        disposed = true;
+        unsubState();
+        // No unregisterFilterType — the disposed flag guards late calls
+    };
+}
+```
+
+**Why synchronous `evaluate`**: smart folder filters are called once per
+file during directory traversal. They must be cheap and cannot await.
+Build a lookup structure (Map, Set) on state change and capture it in the
+closure. The callback receives `{ url, metadata }` — nothing else.
+
+## 13. Dependency status handling
+
+**File**: `src/main.ts`
+
+```ts
+// onDependencyStatusChanged returns a string token (not a disposer function)
+const depToken = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
+    const ytDlp = statuses.find((s) => s.name === 'yt-dlp');
+    const ffmpeg = statuses.find((s) => s.name === 'ffmpeg');
+
+    ctx.ui.postToWebPanel('download', {
+        v: 1, type: 'dependency-status',
+        ytDlp: ytDlp?.satisfied ?? false,
+        ffmpeg: ffmpeg?.satisfied ?? false,
+        ytDlpVersion: ytDlp?.installedVersion,
+        installHint: ytDlp?.installHint,
+    });
+});
+void depToken;
+// Note: no matching unsubscribe API exists for lifecycle tokens yet;
+// the subscription auto-cleans on plugin deactivation.
+```
+
+`ctx.lifecycle.getDependencyStatus()` and
+`ctx.lifecycle.recheckDependencies()` are host-wired and safe to call —
+`appos-plugin-ytdlp` uses both in production (the initial
+`getDependencyStatus()` read happens after subscribing; the panels call
+`recheckDependencies()` from their "Re-check" buttons). Subscribe FIRST,
+then read, so no update can slip between the read and the subscription.
+
+If a required dependency is missing, show a "degraded banner" in the
+webview with the install hint. Don't refuse to load the plugin — the host
+already handles hard failures.
+
+## 14. Settings read with fallback
+
+```ts
+import type { PluginContext } from '@appos.space/plugin-types';
+import { urlToPath } from '@appos.space/plugin-utils';
+
+async function getOutputDir(ctx: PluginContext): Promise<string> {
+    const raw = ctx.settings.get('outputDir');
+    if (typeof raw === 'string' && raw.length > 0) return raw;
+    // Fall back to active pane directory
+    const activeDir = await ctx.fileOps.getActiveDirectory();
+    if (activeDir) return urlToPath(activeDir);
+    throw new Error('outputDir setting is required when no active directory');
+}
+
+void getOutputDir;
+```
+
+`ctx.settings.get(key)` returns `unknown` — always check the type before
+using the value. Prefer explicit defaults in code over relying on the
+manifest `default` field (which also works, but is a weaker guarantee).
+
+## 15. Handler action routing (ViewDescriptor)
+
+For ViewDescriptor-based panels, use short semantic action prefixes:
+
+```ts
+declare function refresh(): void;
+declare function addSelected(): void;
+declare function activateEntry(id: string): void;
+declare function openFile(id: string): void;
+declare function revealInFinder(id: string): void;
+declare function removeItem(id: string): void;
+
+const handler = (action: string): void => {
+    if (action === 'refresh') refresh();
+    if (action === 'add-selected') addSelected();
+    if (action.startsWith('select:')) activateEntry(action.substring(7));
+    if (action.startsWith('open:')) openFile(action.substring(5));
+    if (action.startsWith('reveal:')) revealInFinder(action.substring(7));
+    if (action.startsWith('remove:')) removeItem(action.substring(7));
+};
+
+void handler;
+```
+
+**Don't repeat the noun**: `"remove:"` is better than `"remove-collection:"`.
+The handler already knows its context. (This `(action: string) => ...`
+handler is the `ActionHandler` shape from `@appos.space/plugin-utils` — a
+ViewDescriptor action-string router, unrelated to fn-89 action handlers.)
+
+## 16. menuActions on listItem
+
+```ts
+import type { ListItemDescriptor, MenuAction } from '@appos.space/plugin-types';
+import { encodeMenuActions } from '@appos.space/view-builders';
+
+declare const item: { url: string; name: string; subtitle: string };
+
+const menu: MenuAction[] = [
+    { title: 'Open', icon: 'doc', action: `open:${item.url}` },
+    { title: 'Reveal in Finder', icon: 'folder', action: `reveal:${item.url}` },
+    { title: '---' },                         // divider
+    { title: 'Remove', icon: 'trash', action: `remove:${item.url}`, destructive: true },
+];
+
+const row: ListItemDescriptor = {
+    type: 'listItem',
+    properties: {
+        title: item.name,
+        subtitle: item.subtitle,
+        icon: 'doc.fill',
+        action: `select:${item.url}`,
+        menuActions: encodeMenuActions(menu),  // MUST be a JSON STRING
+    },
+};
+
+void row;
+```
+
+**Key rules**:
+- `menuActions` is a **JSON string** — build it with `encodeMenuActions()`
+  (or `JSON.stringify(menu)`, identical output)
+- Dividers are plain objects with `title: '---'`
+- Destructive actions get `destructive: true` and are placed last
+- Always ship `menuActions` on every listable item — the single most
+  important UX pattern for plugin authors
+
+## 17. Build script (canonical)
+
+**File**: `build.mjs`
+
+```js
+import { build, context } from 'esbuild';
+
+const isWatch = process.argv.includes('--watch');
+
+const buildOptions = {
+    entryPoints: ['src/main.ts'],
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2020',
+    outfile: 'dist/main.js',
+    sourcemap: true,
+    logLevel: 'info',
+};
+
+if (isWatch) {
+    const ctx = await context(buildOptions);
+    await ctx.watch();
+    console.log('Watching for changes...');
+} else {
+    await build(buildOptions);
+}
+```
+
+**Invoked as**: `npm run build` or `node build.mjs`. The esbuild API
+beats `npx esbuild ...`: cleaner watch mode, works across platforms.
+
+## 18. tsconfig (mandatory flags)
+
+```json
+{
+    "compilerOptions": {
+        "target": "ES2020",
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "strict": true,
+        "noEmit": true,
+        "verbatimModuleSyntax": true,
+        "skipLibCheck": true,
+        "forceConsistentCasingInFileNames": true,
+        "resolveJsonModule": true,
+        "isolatedModules": true,
+        "types": [],
+        "lib": ["ES2022"]
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["node_modules", "dist", "src/**/*.test.ts"]
+}
+```
+
+Mandatory `verbatimModuleSyntax: true`: type-only SDK imports. No `DOM`/browser
+fetch (use `ctx.network.fetch`); `types: []` excludes Node. Use a checked `.ts`
+module: `skipLibCheck` hides `.d.ts` errors as `any`:
+
+```ts
+// src/jsc-globals.ts — declare globals once.
+export {};
+
+declare global {
+    var console: {
+        log(...args: unknown[]): void;
+        info(...args: unknown[]): void;
+        warn(...args: unknown[]): void;
+        error(...args: unknown[]): void;
+        debug(...args: unknown[]): void;
+        trace(...args: unknown[]): void;
+    };
+    var setTimeout: ((handler: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => number) | undefined;
+    var clearTimeout: ((id: number | undefined) => void) | undefined;
+    var setInterval: ((handler: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => number) | undefined;
+    var clearInterval: ((id: number | undefined) => void) | undefined;
+    interface URL {
+        readonly href: string;
+        readonly protocol: string;
+        readonly hostname: string;
+        readonly host: string;
+        readonly port: string;
+        readonly pathname: string;
+        readonly search: string;
+        readonly hash: string;
+        readonly origin: string;
+        readonly username: string;
+        readonly password: string;
+        toString(): string;
+        toJSON(): string;
+    }
+    interface URLConstructor {
+        new (url: string | URL, base?: string | URL): URL;
+        canParse(url: string | URL, base?: string | URL): boolean;
+        readonly prototype: URL;
+    }
+    var URL: URLConstructor | undefined;
+}
+```
+
+`typeof`-guard optional timers/URL. URL 1.1.0+, searchParams throws; SDK >=3.0.1
+/globals OR local URL, never both (§24). DOM: WebView `tsconfig.webview.json`;
+`skipLibCheck: false` checks `webview/twopanez.d.ts`.
+
+## 19. Deploy (rsync with --delete-excluded)
+
+```bash
+rsync -av --delete --delete-excluded \
+    --exclude='.DS_Store' \
+    --exclude='.git/' \
+    --exclude='.github/' \
+    --exclude='node_modules/' \
+    --exclude='src/' \
+    --exclude='scripts/' \
+    --exclude='*.test.ts' \
+    --exclude='tsconfig.json' \
+    --exclude='build.mjs' \
+    --exclude='package.json' \
+    --exclude='package-lock.json' \
+    --exclude='*.md' \
+    --exclude='SPEC.md' \
+    --exclude='.mcp.json' \
+    --exclude='.flow/' \
+    --exclude='.claude/' \
+    "$PLUGIN_ROOT/" "$INSTALL_DIR/"
+```
+
+**Critical**: `--delete-excluded` removes files added to the exclude list
+after a previous deploy. Without it, a file you excluded today but copied
+yesterday stays on the destination forever.
+
+## 20. minHostVersion landmine
+
+```json
+{
+    "id": "space.appos.ytdlp",
+    "version": "1.0.0",
+    "minHostVersion": "1.0.0"
+}
+```
+
+Default `minHostVersion`: `"1.0.0"`, compared to host
+`CFBundleShortVersionString`, not SDK version. A higher SDK pin silently hides
+the plugin from Settings → Plugins. Verify host:
+
+```bash
+defaults read /Applications/AppOS.app/Contents/Info.plist CFBundleShortVersionString
+```
+
+## 21. WebView messaging and streaming
+
+Use the WebView registration, typed message, and shell-piping patterns in sections 6–9. The extension API reference contains the complete bridge and CSP contract.
+
+## 23. Dependency-aware manifest
+
+Declare system dependencies so the host auto-checks them at activation and
+reports status to your UI.
+
+### plugin.json
+
+```json
+{
+    "id": "space.appos.imagetools",
+    "name": "Image Tools",
+    "version": "1.0.0",
+    "runtime": "javascript",
+    "entrypoint": "dist/main.js",
+    "minHostVersion": "1.0.0",
+    "activation": { "events": ["onStartup"] },
+    "permissions": ["ui.webPanel", "shell.execute", "cache", "feedback"],
+    "shellCommands": ["convert", "ffmpeg"],
+    "shellDeniedPatterns": ["\\bsudo\\b"],
+    "dependencies": {
+        "system": [
+            {
+                "name": "ImageMagick",
+                "required": true,
+                "check": {
+                    "command": "convert",
+                    "args": ["--version"],
+                    "versionPattern": "ImageMagick (\\d+\\.\\d+\\.\\d+)"
+                },
+                "minVersion": "7.0.0",
+                "installHint": "brew install imagemagick",
+                "installUrl": "https://imagemagick.org/script/download.php",
+                "description": "Image conversion and manipulation"
+            },
+            {
+                "name": "ffmpeg",
+                "required": false,
+                "check": {
+                    "command": "ffmpeg",
+                    "args": ["-version"],
+                    "versionPattern": "ffmpeg version (\\d+\\.\\d+)"
+                },
+                "installHint": "brew install ffmpeg",
+                "description": "Video/audio processing (optional, enables GIF export)"
+            }
+        ],
+        "plugins": [
+            {
+                "id": "com.community.shared-utils",
+                "minVersion": "1.0.0",
+                "required": false
+            }
+        ]
+    }
+}
+```
+
+### src/main.ts (dependency status handling)
+
+```ts
+import type { PluginContext, DependencyStatus } from '@appos.space/plugin-types';
+
+async function activate(ctx: PluginContext): Promise<void> {
+    // Subscribe early so you never miss the initial status push at activation.
+    // onDependencyStatusChanged returns a string token (NOT a disposer function).
+    // No unsubscribe API exists yet — the host auto-cleans on plugin deactivation.
+    const depToken = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
+        updateDependencyBanner(ctx, statuses);
+    });
+    void depToken;
+
+    // Initial on-demand read AFTER subscribing (subscribe-first ordering).
+    // recheckDependencies() forces a re-probe — wire it to a "Re-check" button
+    // so users can recover after installing a missing CLI.
+    const initial = await ctx.lifecycle.getDependencyStatus();
+    updateDependencyBanner(ctx, initial);
+}
+
+function updateDependencyBanner(ctx: PluginContext, statuses: DependencyStatus[]): void {
+    const missing = statuses.filter((s) => s.required && !s.satisfied);
+    if (missing.length > 0) {
+        ctx.ui.postToWebPanel('main-panel', {
+            v: 1,
+            type: 'dependency-status',
+            missing: missing.map((s) => ({
+                name: s.name,
+                installHint: s.installHint,
+                installUrl: s.installUrl,
+            })),
+        });
+    }
+}
+
+void activate;
+```
+
+**Key points:**
+- `check.command` MUST be in `shellCommands` allowlist — otherwise the
+  status is `"command_not_allowed"`
+- `versionPattern` uses one capture group to extract the version string
+- `shellDeniedPatterns` are custom regexes merged with built-in defaults
+  (never replacing them)
+- Subscribe to `onDependencyStatusChanged` BEFORE the initial
+  `getDependencyStatus()` read — canonical ordering from
+  `appos-plugin-ytdlp`
+- `recheckDependencies()` re-probes on demand (both APIs are host-wired;
+  ytdlp calls them in production)
+
+## 24. Guarded URL parsing (host-injected Foundation-bridged `URL`)
+
+**File**: `src/services/validate.ts`
+
+AppOS hosts 1.1.0+ inject a native `URL` global — Foundation-bridged
+(macOS `URL(string:)`, RFC 3986), NOT a WHATWG polyfill.
+Guard EVERY use, exactly like the timer guard in §8: older hosts never had
+it, users can switch it off (`appos.jsc.urlGlobal.disabled`), and menu-bar
+contexts do not carry it in v1 — `minHostVersion` removes only the
+older-host reason for absence.
+
+```ts
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
+
+function isValidMediaUrl(raw: string): boolean {
+    if (typeof URL !== 'function') {
+        // Older host / kill switch / menu-bar context: URL is absent.
+        // Fail CLOSED for security-shaped checks like this one, or
+        // hand-parse when the feature must work without URL.
+        return false;
+    }
+    // canParse never throws (unlike the constructor), so probe first.
+    if (!URL.canParse(raw)) return false;
+    const u = new URL(raw);
+    return ALLOWED_PROTOCOLS.has(u.protocol) && u.hostname.length > 0;
+}
+
+void isValidMediaUrl;
+```
+
+**Key points:**
+- `typeof URL === 'function'` before EVERY use — same contract as the
+  timer guard (§8); the §18 ambient `| undefined` typing turns an
+  unguarded `new URL(...)` into a compile error, not a runtime surprise.
+- **Parse coherence**: `u.hostname` is lowercased and is the exact host
+  string entering the host's security normalizers — plugin-side URL
+  validation parses identically to host-side enforcement.
+- `URL.canParse(input, base?)` returns a boolean and NEVER throws;
+  `new URL(...)` throws a real `TypeError`
+  (`e instanceof TypeError === true`) on unparseable input, and on
+  scheme-less/scheme-relative input lacking a valid absolute `base`
+  (`new URL('/api', 'https://x.test')` resolves); a bad `base` throws
+  first.
+- Instances are immutable (readonly accessors; assignment is a
+  sloppy-mode no-op). `String(u)`, template literals, and
+  `JSON.stringify(u)` all yield `u.href`.
+- **No `searchParams` in v1** — the getter THROWS a `TypeError`; parse
+  `u.search` manually (`decodeURIComponent` throws `URIError` on
+  malformed percent sequences, so wrap it in try/catch).
+- Pinned Foundation-vs-WHATWG divergences (intended — do not "fix"):
+  default ports are RETAINED (`https://x:443/` keeps port `"443"`), an
+  empty path stays `""` (not `"/"`), and IPv6 hostnames come WITHOUT
+  brackets while `host`/`origin` re-bracket them (`https://[::1]:8443/x`
+  → hostname `"::1"`, host `"[::1]:8443"`, origin `"https://[::1]:8443"`).
+  (The `%3A` → `%253A` double-encode is `URLComponents.queryItems`-only;
+  `href` round-trips preserve pre-encoded query values verbatim.)
+
+## Further reading
+
+- **`plugin-api/`** in this directory — byte-verbatim mirror of the
+  published `@appos.space/plugin-types` d.ts modules (see its `INDEX.md`)
+- **`extension-api.md`** in this directory — namespace-by-namespace
+  overview, `extensions[]`, permissions, catalog bundle layout
+- **`migration-2.x-to-3.0.md`** in this directory — SDK 2.x → 3.0.0
+  break classes
+- **https://github.com/appos/appos-plugin-ytdlp** — the flagship plugin,
+  live in production
+- **https://github.com/appos/plugin-sdk** — SDK source (plugin-types,
+  plugin-utils, view-builders, manifest schema)
+- **https://docs.appos.space** — canonical AppOS plugin developer docs
