@@ -52,6 +52,15 @@
 
 set -uo pipefail
 
+recovery() {
+    echo "Restore the original bytes in an isolated worktree." >&2
+    echo "First run scripts/check-compiled-freshness.sh in Dev Plugin to verify exact Factory input names." >&2
+    echo "Reproduce the original pair from Desktop 9c24fa200704c2cd4f8aa95b4b60d5217819491d." >&2
+    echo "  scripts/compile-factory-context.sh --dev-plugin-path <physical-path> --check" >&2
+    echo "The original can miss case-only changes. Also check from Desktop ba1c34c17ee4193c416c103468fb4e6ec0d52d25." >&2
+    echo "  scripts/compile-factory-context.sh --dev-plugin-path <physical-path> --check" >&2
+}
+
 # Check the invocation path before cd can hide a checkout alias or its parent.
 require_physical_script_path() {
     local path="$1" prefix=""
@@ -68,7 +77,7 @@ require_physical_script_path() {
     done
 }
 
-require_physical_script_path "${BASH_SOURCE[0]}" || exit 1
+require_physical_script_path "${BASH_SOURCE[0]}" || { recovery; exit 1; }
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 2
 cd "$REPO_ROOT" || exit 2
 
@@ -78,6 +87,7 @@ MANIFEST="$COMPILED_DIR/manifest.json"
 
 if ! command -v node >/dev/null 2>&1; then
     echo "error: node not available — required to validate Factory inputs and $MANIFEST" >&2
+    recovery
     exit 2
 fi
 
@@ -170,15 +180,10 @@ if (inBlock || next !== expected.length) process.exit(1);
         fi
     done
 )
-validate_factory_snapshot || exit 1
-
-recovery() {
-    echo "Restore the original bytes in an isolated worktree." >&2
-    echo "First run scripts/check-compiled-freshness.sh in Dev Plugin to verify exact Factory input names." >&2
-    echo "Original Desktop pair 9c24fa200704c2cd4f8aa95b4b60d5217819491d can miss case-only changes." >&2
-    echo "After the Dev check passes, use the Desktop validator at ba1c34c17ee4193c416c103468fb4e6ec0d52d25." >&2
-    echo "  scripts/compile-factory-context.sh --dev-plugin-path <physical-path> --check" >&2
-}
+if ! validate_factory_snapshot; then
+    recovery
+    exit 1
+fi
 
 if [[ ! -f "$MANIFEST" ]]; then
     echo "error: $MANIFEST not found" >&2

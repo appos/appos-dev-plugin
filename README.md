@@ -67,20 +67,25 @@ appos-dev-plugin/
 └── LICENSE
 ```
 
-The original Factory artifacts were paired with AppOS-Desktop commit
-`9c24fa200704c2cd4f8aa95b4b60d5217819491d`. It can miss case-only renames on
-case-insensitive volumes. Keep that checkout for reproducing the original
-pair. Use the separate Desktop validation successor
-`ba1c34c17ee4193c416c103468fb4e6ec0d52d25` for the independent check. It preserves
-the original twelve inputs and both generated Markdown files.
+Run `scripts/check-compiled-freshness.sh` here first. Restore any changed
+Factory inputs before checking the pair. Use the physical path to this
+repository in both read-only checks below.
 
-Run `scripts/check-compiled-freshness.sh` here first. From that exact Desktop
-successor, pass the physical path to this repository. The command checks both
-copies and their manifests without changing them.
+1. Reproduce the original Factory pair from the pinned AppOS-Desktop checkout
+   `9c24fa200704c2cd4f8aa95b4b60d5217819491d` in the original bundle.
 
-```bash
-scripts/compile-factory-context.sh --dev-plugin-path /path/to/appos-dev-plugin --check
-```
+   ```bash
+   scripts/compile-factory-context.sh --dev-plugin-path /path/to/appos-dev-plugin --check
+   ```
+
+2. That generator can miss case-only renames on case-insensitive volumes.
+   Independently verify exact names from the separate Desktop validation
+   checkout `ba1c34c17ee4193c416c103468fb4e6ec0d52d25`. It preserves
+   the twelve sources and both compiled Markdown files.
+
+   ```bash
+   scripts/compile-factory-context.sh --dev-plugin-path /path/to/appos-dev-plugin --check
+   ```
 
 If verification fails, preserve local edits and compare the failing files
 with their reviewed originals. Restore the original bytes in an isolated
